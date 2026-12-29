@@ -13,6 +13,14 @@ RelayMe 的私有化邮箱服务端。一个 Go 程序、一个数据目录，�
 | 管理页面 | 12600 | 显式启用，Bearer 令牌 |
 | LMTP | 10024 | 仅进程所在网络命名空间的回环，Compose 不发布 |
 
+## 授权 / Licensing
+
+Copyright © 2026 RelayMe Postmaster contributors. Original project code is available under **GNU AGPL-3.0-only** or a separately negotiated commercial license. Provided without warranty. [License](LICENSE) · [Commercial licensing](COMMERCIAL.md) · [Contributing](CONTRIBUTING.md) · [Brand policy](TRADEMARK.md)
+
+个人和企业均可按 AGPL 第 3 版使用本项目，包括商业使用。分发时请遵守许可证中的源码和声明要求。如果你修改了程序并允许用户通过网络与修改版交互，须按第 13 条向这些用户显著提供免费获取该版本对应源码的方式。管理页面的上游链接不能替代修改版自己的源码提供义务。
+
+需要其他许可条款，请参阅[商业授权说明](COMMERCIAL.md)。云端 Gateway 服务端不在此仓库内。第三方组件适用其各自许可，见 [第三方声明](THIRD_PARTY_NOTICES.txt)。
+
 ## 无需 Gateway 的本地验证
 
 在仓库根目录，使用 Go 1.26.1、Python 3 和带 `-addext` 的 OpenSSL：
