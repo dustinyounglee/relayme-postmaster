@@ -1,0 +1,19 @@
+services:
+  postmaster:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: relayme-postmaster-v2:dev
+    restart: unless-stopped
+    stop_grace_period: 45s
+    environment:
+      PM_HOSTNAME: ${PM_HOSTNAME:?Set PM_HOSTNAME to the client-facing mail hostname}
+      PM_ADMIN_ADDR: ${PM_ADMIN_ADDR:-}
+      PM_MODE: ${PM_MODE:-direct}
+    volumes:
+      - ./data:/data
+    ports:
+      - "127.0.0.1:12600:12600"
+      - "127.0.0.1:993:1993"
+      - "127.0.0.1:465:1465"
+      - "127.0.0.1:587:1587"

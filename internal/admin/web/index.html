@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>邮箱管理 · RelayMe Postmaster</title><link rel="stylesheet" href="/admin.css"><script src="/admin.js" defer></script></head>
+<body>
+<header><nav><svg viewBox="0 0 32 32" width="34" height="34" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#12604d"/><path d="M7 10h18v13H7zM7 10l9 7 9-7" stroke="white" fill="none" stroke-width="2" stroke-linejoin="round"/></svg><strong>RelayMe</strong><span>Postmaster</span><button id="logout" hidden>退出管理</button></nav></header>
+<main>
+<form id="login" class="panel"><small>POSTMASTER / V2</small><h1>登录邮箱管理</h1><p>使用服务器数据目录中 admin.token 的内容登录。</p>
+<label>管理令牌<input id="token" type="password" required autocomplete="off" autofocus></label><button class="primary">登录</button><p role="alert" id="loginError"></p></form>
+<section id="directory" hidden>
+<div class="row"><div><small>MAILBOXES</small><h1>邮箱管理</h1><p id="summary"></p></div><button class="primary" id="add">＋ 新建邮箱</button></div>
+<div class="panel"><div class="tools"><input type="search" id="search" placeholder="搜索邮箱地址" aria-label="搜索邮箱地址"><select id="filter" aria-label="状态"><option value="">全部状态</option><option value="true">已启用</option><option value="false">已停用</option></select><button id="refresh">刷新</button></div>
+<div class="scroll"><table><thead><tr><th>邮箱地址</th><th>状态</th><th>容量上限</th><th>操作</th></tr></thead><tbody id="rows"></tbody></table></div><p id="empty" hidden>没有符合条件的邮箱。</p></div>
+<p role="status" id="notice"></p></section>
+</main>
+<dialog id="editor"><form id="edit"><h2 id="title"></h2><p id="target"></p>
+<label id="addressField">邮箱地址<input type="email" id="address" placeholder="name@example.com" autocomplete="off"></label>
+<label id="passwordField">新密码（8–72 字节）<input type="password" id="password" autocomplete="new-password"></label>
+<label id="quotaField">容量上限（MiB，0 表示不限）<input type="number" min="0" max="8589934591" step="any" id="quota"></label>
+<p id="warning"></p><p id="error" role="alert"></p><div class="actions"><button type="button" id="cancel">取消</button><button class="primary" id="save">保存</button></div>
+</form></dialog></body></html>
