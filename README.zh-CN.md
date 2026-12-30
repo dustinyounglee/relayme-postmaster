@@ -25,26 +25,23 @@ Gateway 按信封收件地址中 `@` 后面的域名选择投递目标。多个�
 
 ## 自己的服务器上运行什么？
 
-- **邮箱服务。** 一个 Go 进程就能运行。Mox 负责邮件原文、索引和 IMAP，SQLite 保存账号设置与团队权限，无需另装 Dovecot 或 MySQL。
-- **团队权限。** 比如让几位同事用各自的账号登录网页，查看 `sales@example.com` 最近 50 封来信的记录并下载原文，不用共享邮箱密码。有人离职时，管理员可以移交邮箱。网页只提供有限的收件箱只读访问，不支持代发，也不是完整的网页邮箱。
+- **邮箱服务。** 一个 Go 进程就能运行。Mox 负责邮件原文、索引和 IMAP，SQLite 保存邮箱设置与配额，无需另装 Dovecot 或 MySQL。
+- **邮箱管理。** 通过可选的 HTTPS 控制台创建邮箱、调整配额、重置密码或停用账号。改密和停用会断开该邮箱已有的 IMAP 和 SMTP 连接。
 - **备份与恢复。** 停服后可以备份整个数据卷。归档包含邮件、凭据和私钥，未经加密，请单独加密保管，并在升级前验证恢复流程。
 
 ## 本机试用
 
-以下命令适用于 Linux amd64 或 arm64 上使用 Docker Compose **全新安装**。请在仓库根目录执行。已有数据的用户请先[确认原有挂载](docs/operations.zh-CN.md#空卷首次启动及管理员登录)，避免切换到空卷。
+无需域名、Gateway 或真实邮件。准备 Go 1.26.1、Python 3 和支持 `-addext` 的 OpenSSL，在仓库根目录执行：
 
 ```bash
-export PM_VOLUME=postmaster-data
-docker compose up -d --build
-docker compose logs postmaster
-docker compose exec -T postmaster /postmaster-v2 setup-code
+mkdir -p bin
+CGO_ENABLED=0 go build -o bin/postmaster-v2 ./cmd/postmaster
+python3 tests/smoke.py
 ```
 
-1. 在 Docker 宿主机打开 `https://localhost:12600/`。输入凭据前，先核对浏览器显示的自签名证书 SHA-256 指纹与本机日志是否一致。
-2. 输入一次性初始化码，创建管理员和测试邮箱，分别设置不同的密码。后续启动要保持 `PM_VOLUME` 一致，可以把它写入本机 `.env`。
-3. 在宿主机上用 IMAP 客户端连接 `localhost:993`，启用 TLS，使用完整邮箱地址和邮箱密码登录。核对证书后再信任它。此时应该能看到一个空收件箱。
+测试在临时目录创建邮箱，通过 LMTP 投递邮件，再通过 IMAPS 读取，并验证重启后的邮件和备份恢复。看到 `PASS` 后测试服务会退出。未注册 Gateway 时，SMTP 提交返回 `451` 是预期行为。
 
-想在**不接入 Gateway** 的情况下看到邮件投递和读取过程？运行[本地收发测试](docs/operations.zh-CN.md#无需-gateway-的本地验证)。测试使用独立的临时邮箱，不会往刚创建的邮箱里投信。通过 SMTP 给自己发信仍需要 Gateway，未注册时会返回 `451`。
+要长期运行，请按 [Docker Compose 部署说明](docs/operations.zh-CN.md#docker-compose) 准备证书和数据目录，创建首个邮箱。
 
 ## 怎样接入互联网邮件？
 
@@ -58,7 +55,7 @@ docker compose exec -T postmaster /postmaster-v2 setup-code
 
 下一步是让用户不注册 RelayMe 也能收到外部邮件并直接回信。收信计划提供开源的 Cloudflare Email Routing Worker 和接收适配器，发信计划支持自选 SMTP 中继。托管 Gateway 也计划允许不同域名分别从传统 SMTP 或 Cloudflare 收信，沿用现有路由。**这些功能尚未上线。**
 
-[选择接入方式与查看路线图](docs/mail-routing.zh-CN.md) · [配置团队权限](docs/operations.zh-CN.md#企业员工与共享收件箱) · [备份与恢复](docs/operations.zh-CN.md#停服备份与恢复)
+[选择接入方式与查看路线图](docs/mail-routing.zh-CN.md) · [邮箱管理](docs/operations.zh-CN.md#在线管理可选默认关闭) · [备份与恢复](docs/operations.zh-CN.md#停服备份与恢复)
 
 ## 参与贡献与授权
 

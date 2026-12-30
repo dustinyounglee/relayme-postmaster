@@ -18,7 +18,6 @@ import (
 )
 
 type Server struct {
-	Ready                          <-chan Mailbox
 	AdminAddr                      string
 	Admin                          http.Handler
 	Dir, Hostname                  string
@@ -60,7 +59,7 @@ func (s *Server) Run(ctx context.Context) error {
 	if !s.Tunnel && !listeners[3].Addr().(*net.TCPAddr).IP.IsLoopback() && !s.AllowedGateway.IsValid() {
 		return errors.New("non-loopback LMTP requires PM_GATEWAY_IP")
 	}
-
+	smtp := s.submission()
 	fail := make(chan error, 5)
 	var wg sync.WaitGroup
 	launch := func(fn func() error) { wg.Go(func() { fail <- fn() }) }
@@ -70,22 +69,6 @@ func (s *Server) Run(ctx context.Context) error {
 		api = &http.Server{Handler: s.Admin, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 		launch(func() error { return api.Serve(tls.NewListener(listeners[len(listeners)-1], s.TLS)) })
 	}
-	if s.Ready != nil {
-		select {
-		case s.Mail = <-s.Ready:
-		case <-ctx.Done():
-			closeAll()
-			api.Shutdown(context.Background())
-			wg.Wait()
-			return nil
-		case err := <-fail:
-			closeAll()
-			api.Shutdown(context.Background())
-			wg.Wait()
-			return err
-		}
-	}
-	smtp := s.submission()
 	launch(func() error { return s.serveIMAP(ctx, listeners[0]) })
 	launch(func() error { return smtp.Serve(listeners[1], smtpserver.Port465()) })
 	launch(func() error { return smtp.Serve(listeners[2], smtpserver.Port587()) })

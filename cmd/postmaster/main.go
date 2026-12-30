@@ -20,7 +20,7 @@ import (
 	"github.com/dustinyounglee/relayme-postmaster/internal/server"
 )
 
-const usage = `postmaster-v2 serve | setup-code | admin-reset (password from stdin) | admin-init | register | backup FILE | restore FILE | mailbox-set user@example.com (password from stdin)`
+const usage = `postmaster-v2 serve | admin-init | register | backup FILE | restore FILE | mailbox-set user@example.com (password from stdin)`
 
 func env(name, fallback string) string {
 	if v := os.Getenv(name); v != "" {
@@ -58,17 +58,6 @@ func run(args []string) error {
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	if args[0] == "setup-code" && len(args) == 1 {
-		if _, err := os.Stat(filepath.Join(dir, "administrator.json")); !os.IsNotExist(err) {
-			return errors.New("setup is no longer available")
-		}
-		b, err := os.ReadFile(filepath.Join(dir, "admin.token"))
-		if err != nil {
-			return err
-		}
-		_, err = os.Stdout.Write(b)
-		return err
-	}
 	lock, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err
@@ -81,12 +70,6 @@ func run(args []string) error {
 	switch {
 	case args[0] == "backup" && len(args) == 2:
 		return backup.Create(dir, args[1])
-	case args[0] == "admin-reset" && len(args) == 1:
-		scan := bufio.NewScanner(os.Stdin)
-		if !scan.Scan() {
-			return errors.New("expected new administrator password on stdin")
-		}
-		return admin.Reset(dir, scan.Text())
 	case args[0] == "admin-init" && len(args) == 1:
 		return admin.InitToken(dir)
 	case args[0] == "register" && len(args) == 1:
@@ -137,14 +120,6 @@ func run(args []string) error {
 			return err
 		}
 	}
-	s.AdminAddr = os.Getenv("PM_ADMIN_ADDR")
-	if s.AdminAddr != "" {
-		if _, err = os.Stat(filepath.Join(dir, "postmaster.db")); os.IsNotExist(err) {
-			if err = admin.BootstrapTLS(dir, host); err != nil {
-				return err
-			}
-		}
-	}
 	s.TLS, err = server.LoadTLS(filepath.Join(dir, "tls/fullchain.pem"), filepath.Join(dir, "tls/privkey.pem"))
 	if err != nil {
 		return err
@@ -166,37 +141,13 @@ func run(args []string) error {
 		log.Print("no Gateway identity: SMTP submission will return 451")
 	}
 	e, err := engine.Open(ctx, dir, host, "", "")
-	if err != nil && (!errors.Is(err, engine.ErrEmpty) || s.AdminAddr == "") {
+	if err != nil {
 		return err
 	}
-	defer func() {
-		if e != nil {
-			e.Close()
-		}
-	}()
-	var setup func(string, string) error
-	var ready chan server.Mailbox
-	if e == nil {
-		ready = make(chan server.Mailbox, 1)
-		s.Ready = ready
-		setup = func(address, pass string) error {
-			first, err := engine.Open(ctx, dir, host, address, pass)
-			if err != nil {
-				return err
-			}
-			e = first
-			e.StartAuthCache()
-			return nil
-		}
-	} else {
-		s.Mail = e
-	}
-	if s.AdminAddr != "" {
-		s.Admin, err = admin.Handler(dir, func() admin.Directory { return e }, setup, func() {
-			if ready != nil {
-				ready <- e
-			}
-		})
+	defer e.Close()
+	s.Mail = e
+	if s.AdminAddr = os.Getenv("PM_ADMIN_ADDR"); s.AdminAddr != "" {
+		s.Admin, err = admin.Handler(dir, e)
 		if err != nil {
 			return err
 		}

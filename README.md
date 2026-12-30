@@ -25,26 +25,23 @@ The Gateway routes by the envelope recipient’s domain. Several domains can sha
 
 ## What runs on your server?
 
-- **Mailboxes.** One Go process uses Mox for message storage, indexing and IMAP, and SQLite for account settings and team permissions. You do not need separate Dovecot or MySQL services.
-- **Team access.** Give colleagues individual web access to the latest 50 entries in `sales@example.com` and let them download original messages without sharing the mailbox password. Transfer ownership when someone leaves. This is read-only inbox access, not full webmail or delegated sending.
+- **Mailboxes.** One Go process uses Mox for message storage, indexing and IMAP, and SQLite for account settings and mailbox quotas. You do not need separate Dovecot or MySQL services.
+- **Mailbox administration.** The optional HTTPS console lets you create mailboxes, set quotas, reset passwords and disable accounts. Password changes and disablement close the affected mailbox’s IMAP and SMTP connections.
 - **Backup and restore.** Stop the service and back up the complete data volume. Archives include messages, credentials and private keys in plaintext. Encrypt them separately and test a restore before upgrading.
 
 ## Try it locally
 
-For a **new installation**, run the following from the repository root with Docker Compose on Linux amd64 or arm64. If you already have data, [check your volume settings](docs/operations.md#first-boot-and-administrator-recovery) before running these commands.
+No domain, Gateway or real mail is needed. With Go 1.26.1, Python 3 and OpenSSL supporting `-addext`, run from the repository root:
 
 ```bash
-export PM_VOLUME=postmaster-data
-docker compose up -d --build
-docker compose logs postmaster
-docker compose exec -T postmaster /postmaster-v2 setup-code
+mkdir -p bin
+CGO_ENABLED=0 go build -o bin/postmaster-v2 ./cmd/postmaster
+python3 tests/smoke.py
 ```
 
-1. Open `https://localhost:12600/` on the Docker host. Verify the self-signed certificate’s SHA-256 fingerprint against the local log before entering credentials.
-2. Enter the one-time code. Create an administrator and a test mailbox with different passwords. Keep `PM_VOLUME` consistent across restarts, for example in a local `.env`.
-3. Connect an IMAP client to `localhost:993` using TLS, the full mailbox address and the mailbox password. Verify the certificate before trusting it. You should see an empty inbox.
+The test creates temporary mailboxes, delivers via LMTP, reads via IMAPS and checks persistence and backup recovery. Look for `PASS` at the end. No server is left running. SMTP submission returning `451` without a registered Gateway is expected.
 
-To see a message arrive **without a Gateway**, run the [isolated delivery and retrieval tests](docs/operations.md#local-tests). They use temporary mailboxes, not the one you just created. Sending to yourself over SMTP still requires a Gateway and returns `451` without one.
+For a persistent installation, [prepare certificates, data and your first mailbox with Docker Compose](docs/operations.md#manual-deployment-and-gateway-registration).
 
 ## Connecting to the Internet
 
@@ -58,7 +55,7 @@ To see a message arrive **without a Gateway**, run the [isolated delivery and re
 
 The next goal is to receive and reply to Internet mail without a RelayMe account. We plan to publish a Cloudflare Email Routing Worker and receiver for inbound mail, and support a user-selected SMTP relay for outbound mail. The hosted Gateway would also accept Cloudflare as an input alongside SMTP, reusing its domain routes. **These integrations are not available yet.**
 
-[Compare deployment options and read the roadmap](docs/mail-routing.md) · [Configure team access](docs/operations.md#employees-and-shared-inboxes) · [Back up and restore](docs/operations.md#offline-backup-and-restore)
+[Compare deployment options and read the roadmap](docs/mail-routing.md) · [Manage mailboxes](docs/operations.md#mailbox-administration) · [Back up and restore](docs/operations.md#offline-backup-and-restore)
 
 ## Contributing and licensing
 

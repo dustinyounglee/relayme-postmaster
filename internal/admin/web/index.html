@@ -4,32 +4,13 @@
 <body>
 <header><nav><svg viewBox="0 0 32 32" width="34" height="34" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#12604d"/><path d="M7 10h18v13H7zM7 10l9 7 9-7" stroke="white" fill="none" stroke-width="2" stroke-linejoin="round"/></svg><strong>RelayMe</strong><span>Postmaster</span><button id="logout" hidden>退出管理</button></nav></header>
 <main>
-<p id="loading" role="status">正在连接管理服务…</p>
-<form id="login" class="panel" hidden>
-<small>POSTMASTER / V2</small><h1 id="heading">管理员登录</h1>
-<p id="intro"></p>
-<div id="wizard" hidden>
-<label>一次性初始化码<input id="token" type="password" autocomplete="off" maxlength="64"></label>
-<details><summary>在哪里获取初始化码？</summary><p>在服务器项目目录执行：</p><code>docker compose exec postmaster /postmaster-v2 setup-code</code><p>也可读取数据目录中的 admin.token。不要将此码发给他人。</p></details>
-</div>
-<fieldset id="credentials"><legend id="adminLabel">管理员</legend>
-<label id="loginType">身份 <select id="kind"><option value="">系统管理员</option><option value="@">企业员工（含企业、部门管理员）</option></select></label>
-<label>登录账号<input id="username" autocomplete="username" required minlength="3" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{2,63}" placeholder="例如 admin"></label>
-<label>登录密码<input id="adminPass" type="password" required autocomplete="current-password"></label>
-<label id="confirmField" hidden>确认管理员密码<input id="confirmPass" type="password" autocomplete="new-password"></label>
-</fieldset>
-<fieldset id="first" hidden><legend>首个邮箱</legend>
-<p>用于 IMAP 和 SMTP 登录，密码与管理员密码分开设置。</p>
-<label>邮箱地址<input type="email" id="firstAddress" placeholder="sales@example.com" autocomplete="off"></label>
-<label>邮箱密码（8–72 字节）<input type="password" id="firstPassword" autocomplete="new-password"></label>
-</fieldset>
-<p role="alert" id="loginError"></p><button class="primary" id="enter">登录</button></form>
+<form id="login" class="panel"><small>POSTMASTER / V2</small><h1>登录邮箱管理</h1><p>使用服务器数据目录中 admin.token 的内容登录。</p>
+<label>管理令牌<input id="token" type="password" required autocomplete="off" autofocus></label><button class="primary">登录</button><p role="alert" id="loginError"></p></form>
 <section id="directory" hidden>
 <div class="row"><div><small>MAILBOXES</small><h1>邮箱管理</h1><p id="summary"></p></div><button class="primary" id="add">＋ 新建邮箱</button></div>
 <div class="panel"><div class="tools"><input type="search" id="search" placeholder="搜索邮箱地址" aria-label="搜索邮箱地址"><select id="filter" aria-label="状态"><option value="">全部状态</option><option value="true">已启用</option><option value="false">已停用</option></select><button id="refresh">刷新</button></div>
 <div class="scroll"><table><thead><tr><th>邮箱地址</th><th>状态</th><th>容量上限</th><th>操作</th></tr></thead><tbody id="rows"></tbody></table></div><p id="empty" hidden>没有符合条件的邮箱。</p></div>
 <p role="status" id="notice"></p></section>
-<section id="org" hidden></section><p id="orgError" role="alert"></p>
 <footer>© 2026 RelayMe Postmaster contributors · 不提供担保 · <a href="https://github.com/dustinyounglee/relayme-postmaster/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0-only</a> · <a href="https://github.com/dustinyounglee/relayme-postmaster" target="_blank" rel="noopener noreferrer">上游源代码</a></footer>
 </main>
 <dialog id="editor"><form id="edit"><h2 id="title"></h2><p id="target"></p>

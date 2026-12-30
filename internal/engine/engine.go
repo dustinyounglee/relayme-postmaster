@@ -27,7 +27,6 @@ import (
 	"xmjl.nl/sconf"
 )
 
-var ErrEmpty = errors.New("no mailboxes: enable setup or run mailbox-set first")
 var ErrQuota = errors.New("mailbox over quota")
 var domainRE = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 var localRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_.+-]{0,63}$`)
@@ -115,7 +114,7 @@ func Open(ctx context.Context, dir, hostname, address, password string) (*Engine
 	initial := list
 	if len(initial) == 0 {
 		if address == "" {
-			return nil, ErrEmpty
+			return nil, errors.New("no mailboxes: run mailbox-set first")
 		}
 		initial = []Mailbox{{Address: address}}
 	}
@@ -145,7 +144,7 @@ func Open(ctx context.Context, dir, hostname, address, password string) (*Engine
 	}
 	e.stop = store.Switchboard()
 	if address == "" {
-		e.StartAuthCache()
+		store.StartAuthCache()
 	} else {
 		if _, exists := e.users[address]; exists {
 			err = e.Password(address, password)
@@ -159,8 +158,6 @@ func Open(ctx context.Context, dir, hostname, address, password string) (*Engine
 	success = true
 	return e, nil
 }
-
-func (e *Engine) StartAuthCache() { store.StartAuthCache() }
 
 func (e *Engine) Close() {
 	if e.stop != nil {

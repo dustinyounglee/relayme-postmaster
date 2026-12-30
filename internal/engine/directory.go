@@ -22,7 +22,7 @@ type Mailbox struct {
 
 func openDirectory(dir string) (*sql.DB, []Mailbox, error) {
 	u := url.URL{Scheme: "file", Path: filepath.Join(dir, "postmaster.db")}
-	db, err := sql.Open("sqlite", u.String()+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)")
+	db, err := sql.Open("sqlite", u.String()+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -75,12 +75,7 @@ func loadDirectory(db *sql.DB, dir string) ([]Mailbox, error) {
 				}
 			}
 		}
-		fallthrough
 	case 1:
-		if _, err = tx.Exec(orgSchema); err != nil {
-			return nil, err
-		}
-	case 2:
 	default:
 		return nil, fmt.Errorf("unsupported mailbox schema %d", version)
 	}
