@@ -13,6 +13,7 @@ mkdir -p bin
 CGO_ENABLED=0 go build -o bin/postmaster-v2 ./cmd/postmaster
 go test -race ./...
 go vet ./...
+python3 tests/setup.py
 python3 tests/smoke.py
 ```
 
@@ -29,30 +30,52 @@ unset pw
 bin/postmaster-v2 serve
 ```
 
-默认 `direct` 仅监听 `127.0.0.1:10024` 接收隐式 TLS LMTP。没有 Gateway 身份时仍能本地收件和登录，外发返回 451，绝不直接向互联网 MX 投递。IMAP 和 SMTP 登录名均为完整邮箱地址。465 使用隐式 TLS；587 强制 STARTTLS。SMTP 信封发件人和唯一的 From 头都须匹配认证账号，暂不支持代发。已发送副本由客户端通过 IMAP 保存。
+默认 `direct` 仅在进程所在网络命名空间监听 `127.0.0.1:10024` 接收隐式 TLS LMTP。没有 Gateway 身份时仍能本地收件和登录，外发返回 451，绝不直接向互联网 MX 投递。IMAP 和 SMTP 登录名均为完整邮箱地址。465 使用隐式 TLS；587 强制 STARTTLS。SMTP 信封发件人和唯一的 From 头都须匹配认证账号，暂不支持代发。已发送副本由客户端通过 IMAP 保存。
 
-## 在线管理（可选，默认关闭）
+## 空卷首次启动及管理员登录
 
-第一次仍需用 `mailbox-set` 创建首个邮箱。管理服务与 IMAPS 共用 `tls/` 证书。停服后在同一数据目录下初始化一次管理令牌：
+新装推荐命名卷（避免宿主机新建目录不可写）。若已有 `./data`，请保留原挂载，不要切换到空卷。**旧版 Bearer 接口已改为管理员会话**：原 `admin.token` 仅用于一次性设置管理员，已存在的邮箱和密码保持不变。更新调用脚本后再升级。
 
 ```bash
-# 二进制模式
-bin/postmaster-v2 admin-init
-export PM_ADMIN_ADDR=127.0.0.1:12600
-bin/postmaster-v2 serve
+# 新装：以下变量每次运行 Compose 必须保持一致，可存入本机 .env
+export PM_VOLUME=postmaster-data
+docker compose up -d --build
+docker compose exec -T postmaster /postmaster-v2 setup-code
 ```
 
-Docker Compose 模式使用以下命令代替上述步骤，先按下一节准备目录和证书。为以后重新创建容器时保留设置，可将 `PM_ADMIN_ADDR=:12600` 写入同目录 `.env`。
+打开 `https://localhost:12600/`。新卷无证书时自动生成三个月的本地自签名证书，先通过本机 `docker compose logs postmaster` 核对 SHA-256 指纹；正式使用前替换为可信证书。请勿在未确认身份的远程页面输入初始化码。使用回环地址或 SSH 转发，不要将管理端口暴露到公网。
+
+输入一次性码、管理员账号、管理员密码，以及首个邮箱和不同的邮箱密码。成功后自动登录并启动邮件服务，不需重启。已有邮箱时只需设置管理员。管理员账号 3–64 个 ASCII 字符，以字母或数字开头，允许点、横线、下划线。管理员密码 12–72 字节，邮箱密码 8–72 字节。管理员密码的 bcrypt 哈希保存在 `administrator.json`，不要提交或分享数据卷。
+
+原生二进制用 `PM_ADMIN_ADDR=127.0.0.1:12600` 启用相同向导；同一数据目录下另开终端运行 `bin/postmaster-v2 setup-code`。不设置 `PM_ADMIN_ADDR` 时原生管理服务关闭；Compose 可设置空值关闭。旧的 `admin-init` 仍可在首次启动前生成初始化码。
+
+忘记管理员密码时须有宿主机权限，先停服，再从标准输入重置，不把密码写入命令参数：
 
 ```bash
 docker compose stop postmaster
-docker compose run --rm -T postmaster admin-init
-PM_ADMIN_ADDR=:12600 docker compose up -d postmaster
+read -rs -p 'New admin password: ' pw; echo
+printf '%s\n' "$pw" | docker compose run --rm -T postmaster admin-reset
+unset pw
+docker compose up -d
 ```
 
-Compose 只向宿主机回环地址发布 12600。使用指向回环地址、匹配证书的主机名访问 `https://<管理主机名>:12600/`，远程管理可用 SSH 本地端口转发；勿对公网开放。将 `PM_DATA/admin.token`（Compose 为 `./data/admin.token`）中的令牌填入登录框。此令牌有全部邮箱管理权限，程序不打印它，页面只在内存使用，刷新需重新登录。若需轮换，先停服、移走旧令牌再运行 `admin-init`。不要把令牌提交到源码库或放进 URL。
+原生程序用 `admin-reset` 子命令。密码重置不影响邮箱密码。初始化码在初始化后不可再用，不是找回密码的凭据。若应用在初始化过程中异常退出，保留原数据卷重新启动，按当前页面提示完成未完成的步骤。
 
-API 使用 `Authorization: Bearer <令牌>`，请求正文为 JSON，最多 8 KiB：
+### 企业、员工与共享收件箱
+
+每个数据卷对应一家企业。升级前先停服备份；旧邮箱自动保留，初始未分配。系统管理员在邮箱列表下创建部门、员工，再指定邮箱归属。员工在相同 HTTPS 页面选择「企业员工」，用独立账号登录，不能直接使用邮箱密码。请仅在可信内网或 VPN 内开放管理端口。
+
+- 系统管理员管理邮箱、归属、全部共享和离职交接。管理身份本身不赋予 Web 读信权。
+- 企业管理员维护企业、部门和非企业管理员员工；部门管理员仅能查看本部门及下级人员。两者只能将自己名下的邮箱共享给可见员工。调岗会清除该员工收到的授权及其名下邮箱的共享。
+- 员工可查看自己拥有或获授权的启用邮箱最近 50 封收件时间和大小，下载 `.eml`。不改变已读状态，不开放其他文件夹、代发或原生 IMAP 共享。不要分发公共邮箱密码。已经下载或开始传输的邮件不能收回。
+- 离职时选择在职接收人，停用原员工、清除其共享访问并转移全部名下邮箱，保留邮件及其他读者。更换已有归属或离职时，旧邮箱密码和客户端连接失效；系统管理员需另设新邮箱密码供客户端使用。首次分配未归属邮箱不改密码，若旧密码已外发请立即重置。SQLite 关系变更在同一事务内；Mox 密码先轮换，若中途失败请核对归属、重试交接并重设相关邮箱密码。
+
+### 管理 API
+
+员工登录时 `username` 加 `@` 前缀（网页自动添加）。`GET /api/v2/org` 返回当前权限下的组织视图，`POST /api/v2/org` 使用 `action`：`company`、`department`、`employee`、`assign`、`share`、`unshare`、`depart`。`GET /api/v2/inbox?address=...` 列出收件箱，追加 `&message=邮件ID` 下载原文。邮箱管理接口仅系统管理员可用。请求示例见 `tests/smoke.py` 的 `org_test`。
+
+
+`GET /api/v2/session` 查询 `setup`、`first_mailbox` 和 `authenticated`。所有写请求都要带 `X-Postmaster: 1`，JSON 正文最大 8 KiB。`POST /api/v2/setup` 使用 `token`、`username`、`password`，空卷还需 `address`、`mail_password`。`POST /api/v2/login` 使用 `username`、`password`。两者成功返回 204 和 Secure、HttpOnly、SameSite=Strict 会话 Cookie；后续请求携带该 Cookie。`POST /api/v2/logout` 撤销当前会话。会话闲置 30 分钟或累计 8 小时失效，重启后全部失效。按直连来源 IP 在 5 分钟内失败 5 次后返回 429，代理后的用户可能共享限额。
 
 | 方法与路径 | 请求示例 | 成功 |
 |---|---|---|
@@ -63,7 +86,7 @@ API 使用 `Authorization: Bearer <令牌>`，请求正文为 JSON，最多 8 Ki
 
 配额为邮箱总量，0 表示不限，降低上限不会删除旧邮件。新域名仍需在云端单独配置接收路由和发件授权。停用会拒绝新登录、新收件和后续 SMTP 提交，不清除邮件。停用和改密会按邮箱撤销 IMAP、SMTPS 和 STARTTLS 会话；已完成的投递或已由远端接受的提交不能撤回。没有永久删除操作。SQLite 与 Mox 是不同存储，启动时按 SQLite 重建动态配置，备份时必须停服且保留整个数据目录。
 
-## Docker Compose
+## 已有证书或 Gateway 的手动部署（默认 ./data 挂载）
 
 1. 在 `data/tls/` 放置客户端信任的 `fullchain.pem` 和 `privkey.pem`，证书需覆盖 `PM_HOSTNAME`。容器以 UID/GID 1000 运行，请保证专用目录可读写，私钥仅服务用户可读。勿使用其他部署的数据目录。
 2. 可选：使用 Gateway 时，另将内部 LMTP 证书和密钥放入 `data/lmtp-tls/`，其 SAN 要匹配网关配置的 TLS 域名；将实例专属的 `registration.json` 存入 `data/`。不要共用实例身份。
@@ -84,15 +107,15 @@ docker compose logs -f postmaster
 
 `register` 只做一次。成功后生成 `gateway-identity.json` 并删除一次性注册文件。若中途失败，保留 `.pending`，先在 Gateway 核实注册结果，勿盲目重试。已注册的实例启动不需要原注册文件。不要将身份、证书、密钥或数据目录提交到 Git。
 
-4. 用 Outlook/Foxmail 测试 IMAPS 993 和 SMTPS 465 或 STARTTLS 587。Compose 映射到容器内的 1993/1465/1587。Compose 默认仅绑定宿主机回环地址。收信隧道不会代理员工远程访问。重复 `mailbox-set` 可新增邮箱或更改密码；先 `docker compose stop`，操作后 `docker compose up -d`。只支持简单 ASCII 邮箱、密码 8–72 字节，不允许空密码。配置文件 `mox.conf` 和 `domains.conf` 由程序生成，勿手改。
+4. 可用 Outlook/Foxmail 试连 IMAPS 993 和 SMTPS 465 或 STARTTLS 587。Compose 映射到容器内的 1993/1465/1587。Compose 默认仅绑定宿主机回环地址。收信隧道不会代理员工远程访问。重复 `mailbox-set` 可新增邮箱或更改密码；先 `docker compose stop`，操作后 `docker compose up -d`。只支持简单 ASCII 邮箱、密码 8–72 字节，不允许空密码。配置文件 `mox.conf` 和 `domains.conf` 由程序生成，勿手改。
 
 ## 连接和存储约定
 
-直连 LMTP 不验证客户端密码。只允许可信上游通过受保护的私网访问，不要向公网开放。
+**直连 LMTP 不验证客户端密码。** TLS 用于上游验证 Postmaster，不能代替来源限制。不要将 LMTP 直接开放到公网。
 
 - `PM_MODE=tunnel`：需手动启用。主动连接 `GET /v1/instances/lmtp-tunnel`；在 Yamux 流上直接处理 LMTP TLS，不开放本机 LMTP TCP 端口。启动、邮箱增减或启停时以及每 5 分钟上报有效地址的小写 SHA-256 摘要及心跳。该摘要不是不可逆匿名化保障。
-- `PM_MODE=direct`：默认模式。若跨机直连，在 Compose 服务中另加环境变量 `PM_LMTP=:10024` 和 `PM_GATEWAY_IP=<实际连接来源 IP>`，并显式映射 `<私网 IP>:10024:10024`。非回环监听必须配置单个可信来源，还需防火墙限制；若经过 NAT 后不能区分可信来源，应改用 tunnel。`lmtp-tls` 整个目录缺失时回退客户端证书，仅适合它也能通过网关校验的情形。
-- 每个进程独占 `PM_DATA`，`postmaster.db`（SQLite WAL）记录邮箱地址、启用状态和字节配额，不存密码；首次建库时自动导入旧 V2 的 `mailboxes.json`，之后不再读取该清单，`mail/` 下由 Mox 管理认证、索引和原文。停服后备份整个目录。运行过程中不要修改邮箱清单或让其他进程读写邮件库。
+- `PM_MODE=direct`：默认模式。若跨机直连，在 Compose 服务中另加环境变量 `PM_LMTP=:10024` 和 `PM_GATEWAY_IP=<实际连接来源 IP>`，并显式映射 `10024:10024`。非回环监听必须配置单个可信来源，还需防火墙限制；若经过 NAT 后不能区分可信来源，应改用 tunnel。`lmtp-tls` 整个目录缺失时回退客户端证书，仅适合它也能通过网关校验的情形。
+- 每个进程独占 `PM_DATA`，`postmaster.db`（SQLite WAL）记录邮箱地址、启用状态、字节配额、组织关系及员工登录密码的 bcrypt 哈希，不存邮箱密码；首次建库时自动导入旧 V2 的 `mailboxes.json`，之后不再读取该清单，`mail/` 下由 Mox 管理认证、索引和原文。停服后备份整个目录。运行过程中不要修改邮箱清单或让其他进程读写邮件库。
 - 上限 150 MiB，临时文件与正文都占用磁盘。仅 Gateway 返回 HTTP 202 后才确认提交成功，不表示对端已收信。兼容网关的 LMTP 重试按邮箱和 ENVID 去重。尚需真实桌面客户端及硬件掉电验收；没有自动续证或其他系统的数据迁移。
 - Go 依赖固定见 `go.mod` / `go.sum`，Mox 提交 `774d3e0521c7`。镜像构建上下文是仓库根目录；镜像中附带第三方依赖的许可文本，见 `THIRD_PARTY_NOTICES.txt`。
 
@@ -128,7 +151,7 @@ PM_DATA="$PWD/data" bin/postmaster-v2 backup "$PWD/backups/mail.pmb"
 PM_DATA="$PWD/recovered" bin/postmaster-v2 restore "$PWD/backups/mail.pmb"
 ```
 
-Docker Compose（`backups`、`../postmaster-recovery` 需对容器 UID 1000 可写，目标子目录必须不存在）：
+Docker Compose（若用命名卷，先确认 `PM_VOLUME` 与启动时一致；`backups`、`../postmaster-recovery` 需对容器 UID 1000 可写，目标子目录必须不存在）：
 
 ```bash
 docker compose stop postmaster
@@ -138,4 +161,4 @@ docker compose run --rm -T -v "$PWD/backups:/archives:ro" -v "$PWD/../postmaster
   -e PM_DATA=/restore/data postmaster restore /archives/mail.pmb
 ```
 
-恢复成功后将新部署的数据卷指向 `../postmaster-recovery/data`，使用相同程序版本、域名及端口配置，核对登录、邮件和附件后再切流。保留旧卷以便回退。不要在旧服务还在线时启动恢复实例。备份拒绝覆盖已有文件，归档放在数据目录之外，输出目录需要支持硬链接。锁文件和中断的临时收发文件不备份；数据卷不能含软链接或设备文件。恢复在临时目录校验，成功后才切换到新路径，失败时不替换已有数据。
+恢复成功后将新部署的 `PM_VOLUME` 指向 `../postmaster-recovery/data`，使用相同程序版本、域名及端口配置，核对登录、邮件和附件后再切流。保留旧卷以便回退。不要在旧服务还在线时启动恢复实例。备份拒绝覆盖已有文件，归档放在数据目录之外，输出目录需要支持硬链接。锁文件和中断的临时收发文件不备份；数据卷不能含软链接或设备文件。恢复在临时目录校验，成功后才切换到新路径，失败时不替换已有数据。
