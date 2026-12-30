@@ -7,13 +7,16 @@ services:
     restart: unless-stopped
     stop_grace_period: 45s
     environment:
-      PM_HOSTNAME: ${PM_HOSTNAME:?Set PM_HOSTNAME to the client-facing mail hostname}
-      PM_ADMIN_ADDR: ${PM_ADMIN_ADDR:-}
+      PM_HOSTNAME: ${PM_HOSTNAME:-mail.example.test}
+      PM_ADMIN_ADDR: ${PM_ADMIN_ADDR-:12600}
       PM_MODE: ${PM_MODE:-direct}
     volumes:
-      - ./data:/data
+      - ${PM_VOLUME:-./data}:/data
     ports:
       - "127.0.0.1:12600:12600"
       - "127.0.0.1:993:1993"
       - "127.0.0.1:465:1465"
       - "127.0.0.1:587:1587"
+
+volumes:
+  postmaster-data:
