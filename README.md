@@ -78,7 +78,7 @@ API 使用 `Authorization: Bearer <令牌>`，请求正文为 JSON，最多 8 Ki
 | PATCH `/api/v2/mailboxes/{address}` | `{"enabled":false}` 或 `{"quota_bytes":0}` | 200 |
 | PUT `/api/v2/mailboxes/{address}/password` | `{"password":"<新密码>"}` | 204 |
 
-配额为邮箱总量，0 表示不限，降低上限不会删除旧邮件。新域名仍需在云端单独配置接收路由和发件授权。停用会拒绝新登录、新收件和后续 SMTP 提交，不清除邮件。**停用和改密不主动断开已有 IMAP 会话，改密也不会撤销已认证的 SMTP 会话**；必须立即撤销访问时请重启服务。没有永久删除操作。SQLite 与 Mox 是不同存储，启动时按 SQLite 重建动态配置，备份时必须停服且保留整个数据目录。
+配额为邮箱总量，0 表示不限，降低上限不会删除旧邮件。新域名仍需在云端单独配置接收路由和发件授权。停用会拒绝新登录、新收件和后续 SMTP 提交，不清除邮件。停用和改密会按邮箱撤销 IMAP、SMTPS 和 STARTTLS 会话；已完成的投递或已由远端接受的提交不能撤回。没有永久删除操作。SQLite 与 Mox 是不同存储，启动时按 SQLite 重建动态配置，备份时必须停服且保留整个数据目录。
 
 ## Docker Compose
 
@@ -108,7 +108,7 @@ docker compose logs -f postmaster
 - `PM_MODE=tunnel`：需手动启用。主动连接 `GET /v1/instances/lmtp-tunnel`；在 Yamux 流上直接处理 LMTP TLS，不开放本机 LMTP TCP 端口。启动、邮箱增减或启停时以及每 5 分钟上报有效地址的小写 SHA-256 摘要及心跳。该摘要不是不可逆匿名化保障。
 - `PM_MODE=direct`：默认模式。若跨机直连，在 Compose 服务中另加环境变量 `PM_LMTP=:10024` 和 `PM_GATEWAY_IP=<实际连接来源 IP>`，并显式映射 `10024:10024`。非回环监听必须配置单个可信来源，还需防火墙限制；若经过 NAT 后不能区分可信来源，应改用 tunnel。`lmtp-tls` 整个目录缺失时回退客户端证书，仅适合它也能通过网关校验的情形。
 - 每个进程独占 `PM_DATA`，`postmaster.db`（SQLite WAL）记录邮箱地址、启用状态和字节配额，不存密码；首次建库时自动导入旧 V2 的 `mailboxes.json`，之后不再读取该清单，`mail/` 下由 Mox 管理认证、索引和原文。停服后备份整个目录。运行过程中不要修改邮箱清单或让其他进程读写邮件库。
-- 上限 150 MiB，临时文件与正文都占用磁盘。仅 Gateway 返回 HTTP 202 后才确认提交成功，不表示对端已收信。未实现跨重试幂等，确认丢失可能出现重复。没有自动续证、完整备份恢复或其他系统的数据迁移。尚需真实客户端、真实 Gateway/队列、磁盘满和断电场景验收。
+- 上限 150 MiB，临时文件与正文都占用磁盘。仅 Gateway 返回 HTTP 202 后才确认提交成功，不表示对端已收信。兼容网关的 LMTP 重试按邮箱和 ENVID 去重。尚需真实桌面客户端及硬件掉电验收；没有自动续证或其他系统的数据迁移。
 - Go 依赖固定见 `go.mod` / `go.sum`，Mox 提交 `774d3e0521c7`。镜像构建上下文是仓库根目录；镜像中附带第三方依赖的许可文本，见 `THIRD_PARTY_NOTICES.txt`。
 
 
@@ -124,3 +124,33 @@ docker save -o bin/relayme-$arch.tar relayme-postmaster-v2:dev
 ```
 
 将归档和 `compose.yaml` 交付给对应架构的测试机。客户机 `docker load -i relayme-amd64.tar` 后跳过 `docker compose build`，使用 `docker compose up -d --no-build --pull never`。离线只指不需现场下载构建依赖；注册、隧道和外发仍需要访问 Gateway。
+
+## 可靠投递与会话
+
+当可信上游提供 `rm1-` 加 64 位小写十六进制值的 LMTP ENVID 时，收件凭证随邮件元数据在同一 Mox 账号事务内提交。回执在后续投递时分批清理，保留至少 30 天，上游重试窗口应更短。不同账号可独立接收同一任务；正常重发须生成新的任务标识。无兼容 ENVID 时普通 LMTP 照常投递，不依赖用户的 Message-ID 去重，也不承诺任意来源恰好投递一次。升级或回退前备份完整数据目录。
+
+本地 IMAP 适配代码来源和改动见 [internal/moximap](internal/moximap/README.md)。`tests/smoke.py` 会验证改密及停用的连接撤销、其他账号保持连接以及离线恢复。`tests/faults.sh` 使用 Docker 专用 400 MiB tmpfs 和合成邮件验证进程强杀、磁盘空间耗尽、150 MiB **邮件原文**及超限拒收；不是 150 MiB 的原始附件。需要具备 Python 3 和 OpenSSL 的测试镜像。
+
+## 停服备份与恢复
+
+**归档未加密，包含邮件、认证数据库、令牌、TLS 私钥和网关身份。** 只在受信任的本地文件系统使用，单独加密保管和传输。摘要只检测损坏，不证明来源；仅恢复自己信任的备份。宿主机环境变量、部署清单、外部服务和上游队列不在归档中。请单独记录配置和版本，不要让两个在线实例共用一份网关身份。
+
+原生程序（先停服）：
+
+```bash
+mkdir -p backups
+PM_DATA="$PWD/data" bin/postmaster-v2 backup "$PWD/backups/mail.pmb"
+PM_DATA="$PWD/recovered" bin/postmaster-v2 restore "$PWD/backups/mail.pmb"
+```
+
+Docker Compose（`backups`、`recovery` 需对容器 UID 1000 可写，目标子目录必须不存在）：
+
+```bash
+docker compose stop postmaster
+mkdir -p backups recovery
+docker compose run --rm -T -v "$PWD/backups:/archives" postmaster backup /archives/mail.pmb
+docker compose run --rm -T -v "$PWD/backups:/archives:ro" -v "$PWD/recovery:/restore" \
+  -e PM_DATA=/restore/data postmaster restore /archives/mail.pmb
+```
+
+恢复成功后将新部署的数据卷指向 `./recovery/data`，使用相同程序版本、域名及端口配置，核对登录、邮件和附件后再切流。保留旧卷以便回退。不要在旧服务还在线时启动恢复实例。备份拒绝覆盖已有文件，归档放在数据目录之外，输出目录需要支持硬链接。锁文件和中断的临时收发文件不备份；数据卷不能含软链接或设备文件。恢复在临时目录校验，成功后才切换到新路径，失败时不替换已有数据。

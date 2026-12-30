@@ -19,8 +19,8 @@ import (
 	"sync"
 	"time"
 
+	imapserver "github.com/dustinyounglee/relayme-postmaster/internal/moximap"
 	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/imapserver"
 	"github.com/mjl-/mox/mlog"
 	mox "github.com/mjl-/mox/mox-"
 	"github.com/mjl-/mox/store"
@@ -46,13 +46,14 @@ var (
 )
 
 type Engine struct {
-	log     mlog.Log
-	mu      sync.RWMutex
-	db      *sql.DB
-	list    []Mailbox
-	users   map[string]bool
-	changed chan struct{}
-	stop    func()
+	sessions sessions
+	log      mlog.Log
+	mu       sync.RWMutex
+	db       *sql.DB
+	list     []Mailbox
+	users    map[string]bool
+	changed  chan struct{}
+	stop     func()
 }
 
 func dynamic(list []Mailbox) config.Dynamic {
@@ -201,7 +202,11 @@ func (e *Engine) Login(addr, password string) bool {
 	return e.Has(addr)
 }
 
-func (e *Engine) IMAP(c *tls.Conn, cfg *tls.Config) { imapserver.ServeTLSConn("local", c, cfg) }
+func (e *Engine) IMAP(c *tls.Conn, cfg *tls.Config) {
+	bind, release := e.sessions.track(c.NetConn(), nil)
+	defer release()
+	imapserver.ServeTLSConn("local", c, cfg, bind)
+}
 
 func validPassword(p string) bool {
 	return len(p) >= 8 && len(p) <= 72 && !strings.ContainsAny(p, "\r\n\x00")
@@ -226,7 +231,11 @@ func (e *Engine) Password(addr, password string) error {
 	if !validPassword(password) {
 		return ErrInvalid
 	}
-	return e.setPassword(addr, password)
+	if err := e.setPassword(addr, password); err != nil {
+		return err
+	}
+	e.sessions.revoke(account(addr))
+	return nil
 }
 
 func (e *Engine) publish(list []Mailbox) error {
@@ -308,6 +317,9 @@ func (e *Engine) save(next []Mailbox, m Mailbox, creating bool) (err error) {
 	notify := creating || e.users[m.Address] != m.Enabled
 	e.list = next
 	e.users[m.Address] = m.Enabled
+	if !m.Enabled {
+		e.sessions.revoke(account(m.Address))
+	}
 	if notify {
 		select {
 		case e.changed <- struct{}{}:
@@ -317,7 +329,7 @@ func (e *Engine) save(next []Mailbox, m Mailbox, creating bool) (err error) {
 	return nil
 }
 
-func (e *Engine) Deliver(addr string, f *os.File, size int64) error {
+func (e *Engine) Deliver(addr string, f *os.File, size int64, task string) error {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	if !e.users[strings.ToLower(addr)] {
@@ -329,7 +341,7 @@ func (e *Engine) Deliver(addr string, f *os.File, size int64) error {
 	}
 	defer a.Close()
 	msg := store.Message{Size: size, Received: time.Now()}
-	a.WithWLock(func() { err = a.DeliverMailbox(e.log, "Inbox", "", &msg, f) })
+	a.WithWLock(func() { err = e.deliverOnce(a, &msg, f, task) })
 	if errors.Is(err, store.ErrOverQuota) {
 		return ErrQuota
 	}

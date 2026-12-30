@@ -8,8 +8,10 @@ import (
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/mail"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -22,9 +24,10 @@ import (
 const maxSize = 150 << 20
 
 type Mailbox interface {
+	TrackSMTP(net.Conn, context.CancelFunc) (func(string) bool, func())
 	Has(string) bool
 	Login(string, string) bool
-	Deliver(string, *os.File, int64) error
+	Deliver(string, *os.File, int64, string) error
 	IMAP(*tls.Conn, *tls.Config)
 	Addresses() []string
 	Changes() <-chan struct{}
@@ -34,13 +37,25 @@ type delivery struct {
 	mail       Mailbox
 	dir        string
 	recipients []string
+	task       string
 }
 
-func (d *delivery) Reset() { d.recipients = nil }
+func (d *delivery) Reset() { d.recipients = nil; d.task = "" }
 
 func (d *delivery) Logout() error { return nil }
 
-func (d *delivery) Mail(_ string, _ *smtp.MailOptions) error { d.Reset(); return nil }
+var taskID = regexp.MustCompile(`^rm1-[0-9a-f]{64}$`)
+
+func (d *delivery) Mail(_ string, opts *smtp.MailOptions) error {
+	d.Reset()
+	if opts != nil && opts.Size > maxSize {
+		return smtp.ErrDataTooLarge
+	}
+	if opts != nil && taskID.MatchString(opts.EnvelopeID) {
+		d.task = opts.EnvelopeID
+	}
+	return nil
+}
 
 func (d *delivery) Rcpt(addr string, _ *smtp.RcptOptions) error {
 	if !d.mail.Has(addr) {
@@ -79,7 +94,7 @@ func (d *delivery) LMTPData(r io.Reader, status smtp.StatusCollector) error {
 		key := strings.ToLower(addr)
 		result, ok := results[key]
 		if !ok {
-			if err := d.mail.Deliver(key, f, n); err != nil {
+			if err := d.mail.Deliver(key, f, n, d.task); err != nil {
 				log.Printf("LMTP delivery failed: %v", err)
 				result = temp
 				if errors.Is(err, engine.ErrQuota) {
@@ -97,7 +112,10 @@ func (s *Server) lmtp() *smtp.Server {
 	srv := smtp.NewServer(smtp.BackendFunc(func(*smtp.Conn) (smtp.Session, error) { return &delivery{mail: s.Mail, dir: s.Dir}, nil }))
 	srv.Domain = s.Hostname
 	srv.LMTP = true
-	srv.MaxMessageBytes = maxSize
+	srv.EnableDSN = true
+	// go-smtp checks its reader budget before consuming the DATA terminator.
+	// Leave one lookahead byte; Mail and LMTPData enforce the actual limit.
+	srv.MaxMessageBytes = maxSize + 1
 	srv.MaxRecipients = 100
 	srv.ReadTimeout = 10 * time.Minute
 	srv.WriteTimeout = 2 * time.Minute
@@ -107,7 +125,7 @@ func (s *Server) lmtp() *smtp.Server {
 var senderDenied = &submission.SMTPError{Code: 553, Enhanced: "5.7.1", Message: "Sender must match authenticated mailbox"}
 
 func (s *Server) submission() *submission.Server {
-	return &submission.Server{Hostname: s.Hostname, TLSConfig: s.TLS, MaxConnections: 64, MaxMessageBytes: maxSize,
+	return &submission.Server{Track: s.Mail.TrackSMTP, Hostname: s.Hostname, TLSConfig: s.TLS, MaxConnections: 64, MaxMessageBytes: maxSize,
 		AuthMechanisms: []submission.AuthMechanism{submission.AuthPlain, submission.AuthLogin},
 		Authenticator: func(_ context.Context, a submission.AuthRequest) (string, error) {
 			if !s.Mail.Login(a.Username, string(a.Password)) {

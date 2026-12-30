@@ -96,6 +96,7 @@ type Session struct {
 }
 
 type Server struct {
+	Track         func(net.Conn, context.CancelFunc) (bind func(string) bool, release func())
 	Hostname      string
 	TLSConfig     *tls.Config
 	Authenticator Authenticator
@@ -350,6 +351,12 @@ func (s *Server) handleSession(raw net.Conn, options ListenerOptions, ctx contex
 		}
 		s.endSession(raw, cancel)
 	}()
+	var bind func(string) bool
+	if s.Track != nil {
+		var release func()
+		bind, release = s.Track(raw, cancel)
+		defer release()
+	}
 	conn := raw
 	tlsActive := false
 	if options.TLSMode == TLSImplicit {
@@ -389,6 +396,9 @@ func (s *Server) handleSession(raw net.Conn, options ListenerOptions, ctx contex
 		if !validCommandLine(line) {
 			_ = writeReply(bw, SMTPError{Code: 500, Enhanced: "5.5.2", Message: "Invalid command characters"})
 			continue
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		verb, arg := splitCommand(line)
 		switch verb {
@@ -450,6 +460,10 @@ func (s *Server) handleSession(raw net.Conn, options ListenerOptions, ctx contex
 			session.TLS, session.Authenticated, session.Identity, greeted, ehlo = true, false, "", false, false
 			reset()
 		case "AUTH":
+			if session.Authenticated {
+				_ = writeReply(bw, SMTPError{Code: 503, Message: "Already authenticated"})
+				continue
+			}
 			if !ehlo {
 				_ = writeReply(bw, SMTPError{Code: 503, Enhanced: "5.5.1", Message: "Send EHLO first"})
 				continue
@@ -472,6 +486,9 @@ func (s *Server) handleSession(raw net.Conn, options ListenerOptions, ctx contex
 			if authErr != nil {
 				_ = writeReply(bw, replyForError(authErr))
 				continue
+			}
+			if bind != nil && !bind(identity) {
+				return
 			}
 			session.Authenticated, session.Identity = true, identity
 			_ = writeReply(bw, SMTPError{Code: 235, Enhanced: "2.7.0", Message: "Authentication successful"})

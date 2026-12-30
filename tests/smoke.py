@@ -89,9 +89,12 @@ def stop(p):
 binary = sys.argv[1] if len(sys.argv) > 1 else './bin/postmaster-v2'
 ports = {name: port() for name in ('IMAPS', 'SMTPS', 'SUBMISSION', 'LMTP', 'ADMIN_ADDR')}
 with tempfile.TemporaryDirectory() as temp:
-    env = dict(os.environ, PM_DATA=temp, PM_HOSTNAME='mail.example.test', PM_MODE='direct', PM_GATEWAY_IP='')
+    source = Path(temp)/'source'
+    source.mkdir()
+    archive = Path(temp)/'mail.pmb'
+    env = dict(os.environ, PM_DATA=str(source), PM_HOSTNAME='mail.example.test', PM_MODE='direct', PM_GATEWAY_IP='')
     env.update({'PM_'+k: f'127.0.0.1:{v}' for k, v in ports.items()})
-    cert = Path(temp)/'tls'
+    cert = source/'tls'
     cert.mkdir()
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
                     '-keyout', cert/'privkey.pem', '-out', cert/'fullchain.pem', '-subj', '/CN=localhost',
@@ -100,11 +103,13 @@ with tempfile.TemporaryDirectory() as temp:
     for addr in (USER, OTHER):
         subprocess.run([binary, 'mailbox-set', addr], input=PASS+'\n', text=True, env=env, check=True)
     subprocess.run([binary, 'admin-init'], env=env, check=True)
-    token = (Path(temp)/'admin.token').read_text().strip()
+    token = (source/'admin.token').read_text().strip()
     added = 'new@second.test'
     updated = secrets.token_hex(16)
     proc = start()
     try:
+        assert subprocess.run([binary,'backup',archive], env=env).returncode != 0
+        assert not archive.exists()
         admin('GET', status=401, auth=False)
         assert len(admin('GET')) == 2
         admin('POST', body={'address': added, 'password': PASS, 'quota_bytes': 8}, status=201)
@@ -119,13 +124,39 @@ with tempfile.TemporaryDirectory() as temp:
             c.ehlo_or_helo_if_needed()
             assert c.mail(USER)[0] == c.rcpt(added)[0] == c.data(MSG)[0] == 250
         added_uid = check_inbox(added)
-        admin('PUT', '/'+added+'/password', {'password': updated}, 204)
-        login_denied(added, PASS)
-        assert check_inbox(added, updated) == added_uid
-        with smtplib.SMTP_SSL('127.0.0.1', ports['SMTPS'], context=tls, timeout=5) as client:
-            client.login(added, updated)
-            admin('PATCH', '/'+added, {'enabled': False})
-            assert client.mail(added)[0] == 553
+        with imaplib.IMAP4_SSL('127.0.0.1', ports['IMAPS'], ssl_context=tls, timeout=6) as other_imap, \
+             smtplib.SMTP_SSL('127.0.0.1', ports['SMTPS'], context=tls, timeout=6) as other_smtp:
+            other_imap.login(USER, PASS)
+            other_smtp.login(USER, PASS)
+            for old, change in [(PASS, 'password'), (updated, 'disable')]:
+                imap = imaplib.IMAP4_SSL('127.0.0.1', ports['IMAPS'], ssl_context=tls, timeout=6)
+                if change == 'password':
+                    imap.login(added, old)
+                else:
+                    imap.authenticate('PLAIN', lambda _: (f'\0{added}\0{old}').encode())
+                assert imap.select('INBOX')[0] == 'OK'
+                client = smtplib.SMTP_SSL('127.0.0.1', ports['SMTPS'], context=tls, timeout=6)
+                submit = smtplib.SMTP('127.0.0.1', ports['SUBMISSION'], timeout=6)
+                submit.starttls(context=tls)
+                client.login(added, old)
+                submit.login(added, old)
+                if change == 'password':
+                    admin('PUT', '/'+added+'/password', {'password': updated}, 204)
+                else:
+                    admin('PATCH', '/'+added, {'enabled': False})
+                for conn in [imap, client, submit]:
+                    try:
+                        conn.noop()
+                    except (imaplib.IMAP4.abort, smtplib.SMTPServerDisconnected, ConnectionError, ssl.SSLError):
+                        pass
+                    else:
+                        raise AssertionError('session survived '+change)
+                client.close(); submit.close(); imap.shutdown()
+                assert other_imap.noop()[0] == 'OK' and other_smtp.noop()[0] == 250
+                if change == 'password':
+                    login_denied(added, PASS)
+                    assert check_inbox(added, updated) == added_uid
+        print('PASS targeted IMAP LOGIN/PLAIN and SMTP 465/587 session revocation')
         login_denied(added, updated)
         with SecureLMTP('127.0.0.1', ports['LMTP'], timeout=5) as c:
             c.ehlo_or_helo_if_needed()
@@ -153,13 +184,17 @@ with tempfile.TemporaryDirectory() as temp:
                 assert c.data(MSG)[0] == 451  # no Gateway, never fake success
     finally:
         stop(proc)
+    subprocess.run([binary,'backup',archive], env=env, check=True)
+    env['PM_DATA'] = str(Path(temp)/'restored')
+    subprocess.run([binary,'restore',archive], env=env, check=True)
     proc = start()
     try:
         assert check_inbox(USER) == original
+        check_inbox(OTHER)
         assert admin('GET')[-1] == {'address': added, 'enabled': False, 'quota_bytes': 4096}
         login_denied(added, updated)
         admin('PATCH', '/'+added, {'enabled': True})
         assert check_inbox(added, updated) == added_uid
     finally:
         stop(proc)
-    print('PASS: HTTPS administration, quota, password, disable/enable, LMTP, IMAP persistence, SMTP authentication and rejection paths')
+    print('PASS: offline backup and restore, HTTPS administration, quota, password, disable/enable, LMTP, IMAP persistence, SMTP authentication and rejection paths')

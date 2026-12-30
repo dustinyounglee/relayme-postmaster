@@ -12,6 +12,7 @@ RUN GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly -trimpath -o /out/p
 FROM scratch
 LABEL org.opencontainers.image.source="https://github.com/dustinyounglee/relayme-postmaster" org.opencontainers.image.licenses="AGPL-3.0-only"
 COPY LICENSE /LICENSE
+COPY internal/moximap/LICENSE.MIT /MOX-IMAP-LICENSE.MIT
 COPY THIRD_PARTY_NOTICES.txt /THIRD_PARTY_NOTICES.txt
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/postmaster-v2 /postmaster-v2

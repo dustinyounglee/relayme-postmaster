@@ -14,12 +14,13 @@ import (
 	"syscall"
 
 	"github.com/dustinyounglee/relayme-postmaster/internal/admin"
+	"github.com/dustinyounglee/relayme-postmaster/internal/backup"
 	"github.com/dustinyounglee/relayme-postmaster/internal/engine"
 	"github.com/dustinyounglee/relayme-postmaster/internal/gateway"
 	"github.com/dustinyounglee/relayme-postmaster/internal/server"
 )
 
-const usage = `postmaster-v2 serve | admin-init | register | mailbox-set user@example.com (password from stdin)`
+const usage = `postmaster-v2 serve | admin-init | register | backup FILE | restore FILE | mailbox-set user@example.com (password from stdin)`
 
 func env(name, fallback string) string {
 	if v := os.Getenv(name); v != "" {
@@ -48,6 +49,12 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	if args[0] == "restore" {
+		if len(args) != 2 {
+			return errors.New(usage)
+		}
+		return backup.Restore(args[1], dir)
+	}
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
@@ -61,6 +68,8 @@ func run(args []string) error {
 	}
 	host := env("PM_HOSTNAME", "mail.example.test")
 	switch {
+	case args[0] == "backup" && len(args) == 2:
+		return backup.Create(dir, args[1])
 	case args[0] == "admin-init" && len(args) == 1:
 		return admin.InitToken(dir)
 	case args[0] == "register" && len(args) == 1:
@@ -83,6 +92,19 @@ func run(args []string) error {
 	case args[0] == "serve" && len(args) == 1:
 	default:
 		return errors.New(usage)
+	}
+	// The exclusive lock guarantees no other process owns these interrupted spools.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.Type().IsRegular() && (strings.HasPrefix(name, ".delivery-") || strings.HasPrefix(name, ".submit-")) {
+			if err := os.Remove(filepath.Join(dir, name)); err != nil {
+				return err
+			}
+		}
 	}
 	s := server.Server{Dir: dir, Hostname: host, IMAPS: env("PM_IMAPS", ":993"), SMTPS: env("PM_SMTPS", ":465"), Submission: env("PM_SUBMISSION", ":587"), LMTP: env("PM_LMTP", "127.0.0.1:10024")}
 	switch env("PM_MODE", "direct") {

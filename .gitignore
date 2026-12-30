@@ -33,3 +33,7 @@ mailboxes.json
 .vscode/
 .DS_Store
 __pycache__/
+*.pmb
+.pm-backup-*
+.pm-restore-*/
+/backups/

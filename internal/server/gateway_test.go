@@ -34,11 +34,14 @@ type inbox struct {
 	received chan string
 }
 
+func (m inbox) TrackSMTP(net.Conn, context.CancelFunc) (func(string) bool, func()) {
+	return func(string) bool { return true }, func() {}
+}
 func (m inbox) Login(user, pass string) bool { return user == address && pass == "fixture" }
 
 func (m inbox) Has(addr string) bool { return addr == address }
 
-func (m inbox) Deliver(addr string, f *os.File, n int64) error {
+func (m inbox) Deliver(addr string, f *os.File, n int64, task string) error {
 	b, err := io.ReadAll(io.NewSectionReader(f, 0, n))
 	if err == nil {
 		m.received <- string(b)

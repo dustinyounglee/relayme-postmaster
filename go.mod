@@ -9,6 +9,7 @@ require (
 	github.com/mjl-/mox v0.0.19-0.20261224171911-774d3e0521c7
 	golang.org/x/net v0.65.0
 	modernc.org/sqlite v1.56.0
+	xmjl.nl/bstore v0.0.12
 	xmjl.nl/sconf v0.0.10
 )
 
@@ -37,6 +38,5 @@ require (
 	modernc.org/libc v1.74.4 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
-	xmjl.nl/bstore v0.0.12 // indirect
 	xmjl.nl/xfmt v0.0.3 // indirect
 )

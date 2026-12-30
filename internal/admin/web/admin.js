@@ -54,7 +54,7 @@ function edit(kind, m) {
     el(name+'Field').hidden = !show; el(name).required = show;
   }
   el('quota').value = (m?.quota_bytes || 0) / mib;
-  el('warning').textContent = kind === '停用' ? '将拒绝新登录和新邮件投递，保留原邮件。已有 IMAP 连接不会被强制断开。' : kind === '重置密码' ? '新密码用于后续登录，不会强制断开已登录的客户端。' : '';
+  el('warning').textContent = kind === '停用' ? '将拒绝新登录和新邮件投递，保留原邮件。将断开此账号的 IMAP 和 SMTP 连接。' : kind === '重置密码' ? '改密将断开此账号的 IMAP 和 SMTP 连接，请使用新密码重新登录。' : '';
   el('editor').showModal();
 }
 el('login').onsubmit = async event => {

@@ -1,0 +1,3 @@
+# IMAP adapter provenance
+
+Production Go files from `github.com/mjl-/mox/imapserver` at `774d3e0521c70a2298412cb9204decfcd95e58f2`, under the upstream MIT license (see LICENSE.MIT). The rest of Mox is still consumed via go.mod. Only server.go is modified: ServeTLSConn receives a per-connection callback checked after successful LOGIN/AUTHENTICATE and before executing buffered authenticated commands. This avoids guessing identities from logs, IPs or parsing passwords in a proxy. When upgrading, diff against upstream and preserve both authentication hooks. Remove this copy once upstream exposes an equivalent hook.
