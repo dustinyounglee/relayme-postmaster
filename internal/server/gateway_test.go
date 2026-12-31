@@ -39,6 +39,13 @@ func (m inbox) TrackSMTP(net.Conn, context.CancelFunc) (func(string) bool, func(
 }
 func (m inbox) Login(user, pass string) bool { return user == address && pass == "fixture" }
 
+func (m inbox) Recipient(addr string) string {
+	if m.Has(addr) {
+		return addr
+	}
+	return ""
+}
+
 func (m inbox) Has(addr string) bool { return addr == address }
 
 func (m inbox) Deliver(addr string, f *os.File, n int64, task string) error {
@@ -160,6 +167,17 @@ func TestSignedGatewayAndTunnel(t *testing.T) {
 	check(err)
 	check(data.Close())
 	check(sender.Quit())
+	// An explicitly selected offline SMTP relay must not submit to the working
+	// Gateway above. The Gateway would accept this exact fixture with a 202.
+	offline, err := net.Listen("tcp", "127.0.0.1:0")
+	check(err)
+	check(offline.Close())
+	relayServer := s
+	relayServer.Relay = &SMTPRelay{addr: offline.Addr().String(), timeout: time.Second, senders: map[string]bool{address: true}}
+	err = relayServer.submit(ctx, &smtpserver.Session{Authenticated: true, Identity: address}, smtpserver.Envelope{From: smtpserver.MailFrom{Address: address}, Recipients: []smtpserver.Recipient{{Address: address}}}, bytes.NewBufferString(raw))
+	if err != relayUnavailable {
+		t.Fatalf("expected relay-only failure, got %v", err)
+	}
 	done := make(chan error, 1)
 	go func() { done <- s.serveTunnel(ctx) }()
 	var peer *yamux.Session

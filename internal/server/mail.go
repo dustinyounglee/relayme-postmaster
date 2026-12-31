@@ -26,6 +26,7 @@ const maxSize = 150 << 20
 type Mailbox interface {
 	TrackSMTP(net.Conn, context.CancelFunc) (func(string) bool, func())
 	Has(string) bool
+	Recipient(string) string
 	Login(string, string) bool
 	Deliver(string, *os.File, int64, string) error
 	IMAP(*tls.Conn, *tls.Config)
@@ -58,7 +59,7 @@ func (d *delivery) Mail(_ string, opts *smtp.MailOptions) error {
 }
 
 func (d *delivery) Rcpt(addr string, _ *smtp.RcptOptions) error {
-	if !d.mail.Has(addr) {
+	if d.mail.Recipient(addr) == "" {
 		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 1, 1}, Message: "Unknown local mailbox"}
 	}
 	d.recipients = append(d.recipients, addr)
@@ -91,10 +92,14 @@ func (d *delivery) LMTPData(r io.Reader, status smtp.StatusCollector) error {
 	// but do not store two copies for the same mailbox within this transaction.
 	results := map[string]error{}
 	for _, addr := range d.recipients {
-		key := strings.ToLower(addr)
+		key := d.mail.Recipient(addr)
+		if key == "" {
+			status.SetStatus(addr, temp)
+			continue
+		}
 		result, ok := results[key]
 		if !ok {
-			if err := d.mail.Deliver(key, f, n, d.task); err != nil {
+			if err := d.mail.Deliver(addr, f, n, d.task); err != nil {
 				log.Printf("LMTP delivery failed: %v", err)
 				result = temp
 				if errors.Is(err, engine.ErrQuota) {
@@ -134,7 +139,8 @@ func (s *Server) submission() *submission.Server {
 			return strings.ToLower(a.Username), nil
 		},
 		OnMail: func(_ context.Context, session *submission.Session, from submission.MailFrom) error {
-			if !session.Authenticated || !s.Mail.Has(session.Identity) || !strings.EqualFold(session.Identity, from.Address) {
+			relay := s.activeRelay()
+			if !session.Authenticated || !s.Mail.Has(session.Identity) || !strings.EqualFold(session.Identity, from.Address) || (relay != nil && !relay.senders[strings.ToLower(session.Identity)]) {
 				return senderDenied
 			}
 			return nil
@@ -145,7 +151,7 @@ func (s *Server) submission() *submission.Server {
 			}
 			return nil
 		},
-		OnData: s.submit}
+		OnData: s.submit, OnDataReply: s.recordSubmission}
 }
 
 func (s *Server) submit(ctx context.Context, session *submission.Session, env submission.Envelope, r io.Reader) error {
@@ -167,7 +173,32 @@ func (s *Server) submit(ctx context.Context, session *submission.Session, env su
 	for i, r := range env.Recipients {
 		recipients[i] = r.Address
 	}
-	err = s.Gateway.Submit(ctx, session.Identity, recipients, io.MultiReader(&prefix, r))
+	body := io.MultiReader(&prefix, r)
+	if relay := s.activeRelay(); relay != nil {
+		if !relay.senders[strings.ToLower(session.Identity)] || !strings.EqualFold(session.Identity, env.From.Address) || len(recipients) == 0 {
+			return senderDenied
+		}
+		for _, name := range []string{"Sender", "Resent-From", "Resent-Sender"} {
+			for _, v := range msg.Header[name] {
+				addr, err := mail.ParseAddress(v)
+				if err != nil || !strings.EqualFold(addr.Address, session.Identity) {
+					return senderDenied
+				}
+			}
+		}
+		for _, name := range []string{"Bcc", "Resent-Bcc"} {
+			for _, v := range msg.Header[name] {
+				if strings.TrimSpace(v) != "" {
+					return &submission.SMTPError{Code: 554, Enhanced: "5.6.0", Message: "Use envelope recipients for blind copies"}
+				}
+			}
+		}
+		return relay.submit(ctx, s.Dir, session.Identity, recipients, body)
+	}
+	if s.managed != nil {
+		return relayUnavailable
+	}
+	err = s.Gateway.Submit(ctx, session.Identity, recipients, body)
 	if errors.Is(err, gateway.ErrRejected) {
 		return &submission.SMTPError{Code: 550, Enhanced: "5.7.1", Message: "Gateway rejected submission"}
 	}

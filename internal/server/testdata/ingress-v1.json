@@ -1,0 +1,62 @@
+{
+  "keyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "mimeBase64": "RnJvbTogYXV0aG9yQGV4YW1wbGUub3JnDQpUbzogdmlzaWJsZUBleGFtcGxlLm9yZw0KTWVzc2FnZS1JRDogPGZpeHR1cmVAZXhhbXBsZS5vcmc+DQpTdWJqZWN0OiA9P1VURi04P0I/NUwyZzVhVzk/PQ0KTUlNRS1WZXJzaW9uOiAxLjANCkNvbnRlbnQtVHlwZTogbXVsdGlwYXJ0L21peGVkOyBib3VuZGFyeT0idGVzdCINCg0KLS10ZXN0DQpDb250ZW50LVR5cGU6IHRleHQvcGxhaW47IGNoYXJzZXQ9dXRmLTgNCkNvbnRlbnQtVHJhbnNmZXItRW5jb2Rpbmc6IGJhc2U2NA0KDQo1TDJnNWFXOQ0KLS10ZXN0DQpDb250ZW50LVR5cGU6IGFwcGxpY2F0aW9uL29jdGV0LXN0cmVhbQ0KQ29udGVudC1EaXNwb3NpdGlvbjogYXR0YWNobWVudDsgZmlsZW5hbWU9InNhbXBsZS5iaW4iDQpDb250ZW50LVRyYW5zZmVyLUVuY29kaW5nOiBiYXNlNjQNCg0KQVA4QkFnPT0NCi0tdGVzdC0tDQo=",
+  "requests": [
+    {
+      "name": "blind",
+      "headers": {
+        "Key": "test-1",
+        "Time": "1800000000",
+        "Nonce": "00000000000000000000000000000001",
+        "ID": "rm1-0000000000000000000000000000000000000000000000000000000000000001",
+        "From": "bounce@example.org",
+        "To": "blind@example.test",
+        "Size": "443",
+        "SHA256": "811ad7ea768e8e1061e69b49a77584cba3e7be8f593909fbd820360a8cbcd5d5",
+        "Signature": "8031ce6e4287c5874f3bdad8e165b260447b264e5c0221c38df378a71c86ab25"
+      }
+    },
+    {
+      "name": "retry",
+      "headers": {
+        "Key": "test-1",
+        "Time": "1800000001",
+        "Nonce": "00000000000000000000000000000002",
+        "ID": "rm1-0000000000000000000000000000000000000000000000000000000000000001",
+        "From": "bounce@example.org",
+        "To": "blind@example.test",
+        "Size": "443",
+        "SHA256": "811ad7ea768e8e1061e69b49a77584cba3e7be8f593909fbd820360a8cbcd5d5",
+        "Signature": "2c5d8f49bb164cd87ac76d28abfdf42095db20d0d46810671861728224d9acbb"
+      }
+    },
+    {
+      "name": "resend",
+      "headers": {
+        "Key": "test-1",
+        "Time": "1800000002",
+        "Nonce": "00000000000000000000000000000003",
+        "ID": "rm1-0000000000000000000000000000000000000000000000000000000000000002",
+        "From": "bounce@example.org",
+        "To": "blind@example.test",
+        "Size": "443",
+        "SHA256": "811ad7ea768e8e1061e69b49a77584cba3e7be8f593909fbd820360a8cbcd5d5",
+        "Signature": "60fd91abcd012cb629b5cd8460d1579366c83175edead68ffdfa645a37a8cb13"
+      }
+    },
+    {
+      "name": "null",
+      "headers": {
+        "Key": "test-1",
+        "Time": "1800000003",
+        "Nonce": "00000000000000000000000000000004",
+        "ID": "rm1-0000000000000000000000000000000000000000000000000000000000000003",
+        "From": "<>",
+        "To": "blind@example.test",
+        "Size": "443",
+        "SHA256": "811ad7ea768e8e1061e69b49a77584cba3e7be8f593909fbd820360a8cbcd5d5",
+        "Signature": "bb121ab2e28960b9d5b9c063655dfcdf661b7a670f464218c41bab68340ef3da"
+      }
+    }
+  ]
+}

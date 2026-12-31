@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dustinyounglee/relayme-postmaster/internal/gateway"
@@ -18,6 +19,9 @@ import (
 )
 
 type Server struct {
+	managed                        *managedRelay
+	activity                       *activity
+	tunnelConnected                int32
 	Ready                          <-chan Mailbox
 	AdminAddr                      string
 	Admin                          http.Handler
@@ -28,9 +32,11 @@ type Server struct {
 	Tunnel                         bool
 	Mail                           Mailbox
 	Gateway                        *gateway.Client
+	Relay                          *SMTPRelay
 }
 
 func (s *Server) Run(ctx context.Context) error {
+	s.activity = &activity{}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if s.Tunnel && s.Gateway == nil {
@@ -191,9 +197,11 @@ func (s *Server) serveTunnel(ctx context.Context) error {
 	for ctx.Err() == nil {
 		l, err := s.Gateway.Tunnel(ctx)
 		if err == nil {
+			atomic.StoreInt32(&s.tunnelConnected, 1)
 			log.Print("Gateway LMTP tunnel connected")
 			started := time.Now()
 			err = s.serveDelivery(ctx, l)
+			atomic.StoreInt32(&s.tunnelConnected, 0)
 			l.Close()
 			if time.Since(started) > time.Minute {
 				delay = time.Second

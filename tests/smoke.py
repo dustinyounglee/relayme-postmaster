@@ -138,6 +138,11 @@ def org_test():
     assert not call(session=first)['Employees']
     for s in sessions:
         call('mailboxes', session=s, status=403)
+        call('mailboxes/details',session=s,status=403)
+        call('mailboxes/audit',session=s,status=403)
+        call('overview',session=s,status=403)
+        call('settings/smtp',session=s,status=403)
+        call('overview/smtp-test',{},s,403)
         call('mailboxes', {}, s, 403)
     change('employee',outside,403,id=4,role='admin',department=1,name='bad')
     change('share',outside,403,address=USER,target=3)
@@ -212,10 +217,29 @@ with tempfile.TemporaryDirectory() as temp:
             c.ehlo_or_helo_if_needed()
             assert c.mail(USER)[0] == c.rcpt(added)[0] == 250
             assert c.data(MSG)[0] == 452
+        alias = 'inbox@second.test'
+        alias_path = '/'+added+'/alias'
+        admin('PUT',alias_path,{'alias':'x@example.test','active':True},400)
+        admin('PUT',alias_path,{'alias':added,'active':True},409)
+        admin('PUT',alias_path,{'alias':alias.upper(),'active':True},204)
+        admin('POST',body={'address':alias,'password':PASS},status=409)
+        login_denied(alias,PASS)
+        with SecureLMTP('127.0.0.1', ports['LMTP'], timeout=5) as c:
+            c.ehlo_or_helo_if_needed()
+            assert c.mail(USER)[0] == c.rcpt(alias)[0] == 250
+            assert c.data(MSG)[0] == 452
         admin('PATCH', '/'+added, {'quota_bytes': 4096})
         with SecureLMTP('127.0.0.1', ports['LMTP'], timeout=5) as c:
             c.ehlo_or_helo_if_needed()
-            assert c.mail(USER)[0] == c.rcpt(added)[0] == c.data(MSG)[0] == 250
+            assert c.mail(USER)[0] == c.rcpt(alias)[0] == c.rcpt(added)[0] == 250
+            assert c.data(MSG)[0] == c.getreply()[0] == 250
+        details = admin('GET','/details')[-1]
+        assert details['used_bytes'] == len(MSG) and details['aliases'] == [alias], details
+        admin('PUT',alias_path,{'alias':alias,'active':False},204)
+        with SecureLMTP('127.0.0.1', ports['LMTP'], timeout=5) as c:
+            c.ehlo_or_helo_if_needed()
+            assert c.mail(USER)[0] == 250 and c.rcpt(alias)[0] == 550
+        admin('PUT',alias_path,{'alias':alias,'active':True},204)
         added_uid = check_inbox(added)
         with imaplib.IMAP4_SSL('127.0.0.1', ports['IMAPS'], ssl_context=tls, timeout=6) as other_imap, \
              smtplib.SMTP_SSL('127.0.0.1', ports['SMTPS'], context=tls, timeout=6) as other_smtp:
@@ -255,7 +279,7 @@ with tempfile.TemporaryDirectory() as temp:
             c.ehlo_or_helo_if_needed()
             assert c.mail('outside@example.net')[0] == 250
             assert c.rcpt('unknown@example.test')[0] == 550
-            assert c.rcpt(added)[0] == 550
+            assert c.rcpt(added)[0] == 550 and c.rcpt(alias)[0] == 550
             assert c.rcpt(USER)[0] == c.rcpt(OTHER)[0] == 250
             assert c.data(MSG)[0] == c.getreply()[0] == 250
         original = check_inbox(USER)
@@ -294,7 +318,16 @@ with tempfile.TemporaryDirectory() as temp:
         check_inbox(OTHER)
         assert admin('GET')[-1] == {'address': added, 'enabled': False, 'quota_bytes': 4096}
         login_denied(added, updated)
+        restored = admin('GET','/details')[-1]
+        assert restored['aliases'] == [alias] and restored['used_bytes'] == len(MSG)
         admin('PATCH', '/'+added, {'enabled': True})
+        history = admin('GET','/audit')
+        assert updated not in json.dumps(history)
+        assert [x['Action'] for x in history if x['Address']==added] == ['enable','disable','password','alias_add','alias_remove','quota','alias_add','create']
+        with SecureLMTP('127.0.0.1',ports['LMTP'],timeout=5) as c:
+            c.ehlo_or_helo_if_needed()
+            assert c.mail(USER)[0] == c.rcpt(alias)[0] == 250
+        print('PASS quota accounting, receive-only aliases, audit and restore')
         assert check_inbox(added, updated) == added_uid
     finally:
         stop(proc)

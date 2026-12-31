@@ -1,0 +1,51 @@
+# Overlay: docker compose -f compose.yaml -f compose.ingress.yaml ...
+services:
+  postmaster:
+    environment:
+      PM_STATUS_DIR: /run/postmaster-status
+      PM_MODE: direct
+      PM_LMTP: 172.30.247.2:10024
+      PM_GATEWAY_IP: 172.30.247.3
+    volumes:
+      - ingress-status:/run/postmaster-status:ro
+    networks:
+      default: {}
+      delivery:
+        ipv4_address: 172.30.247.2
+  ingress:
+    build:
+      context: .
+      target: ingress
+    restart: unless-stopped
+    environment:
+      PM_STATUS_DIR: /run/postmaster-status
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ${INGRESS_CONFIG_DIR:?set INGRESS_CONFIG_DIR}:/config:ro
+      - ingress-data:/data
+      - ingress-status:/run/postmaster-status
+    networks:
+      delivery:
+        ipv4_address: 172.30.247.3
+      edge: {}
+  tunnel:
+    profiles: [tunnel]
+    image: ${CLOUDFLARED_IMAGE:-cloudflare/cloudflared:latest}
+    restart: unless-stopped
+    command: [tunnel, --no-autoupdate, --config, /etc/cloudflared/config.yml, run]
+    volumes:
+      - ${INGRESS_TUNNEL_DIR:-./.tunnel}:/etc/cloudflared:ro
+    networks: [edge]
+    depends_on: [ingress]
+networks:
+  delivery:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.247.0/29
+  edge: {}
+volumes:
+  ingress-status:
+  ingress-data:

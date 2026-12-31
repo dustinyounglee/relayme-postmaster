@@ -80,7 +80,12 @@ func loadDirectory(db *sql.DB, dir string) ([]Mailbox, error) {
 		if _, err = tx.Exec(orgSchema); err != nil {
 			return nil, err
 		}
+		fallthrough
 	case 2:
+		if _, err = tx.Exec(managementSchema); err != nil {
+			return nil, err
+		}
+	case 3:
 	default:
 		return nil, fmt.Errorf("unsupported mailbox schema %d", version)
 	}

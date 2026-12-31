@@ -25,16 +25,43 @@
 </fieldset>
 <p role="alert" id="loginError"></p><button class="primary" id="enter">登录</button></form>
 <section id="directory" hidden>
+<section id="overview" aria-label="系统概览">
+<div class="row"><small>系统概览</small><span id="asOf"></span></div>
+<div id="metrics"></div>
+<div id="probeRow" hidden><button id="probe" type="button">测试 SMTP 连接</button><span role="status" id="probeResult"></span></div>
+<details id="smtpPanel"><summary>发件设置 · SMTP 中继</summary>
+<p id="smtpMode"></p>
+<form id="smtpForm" hidden autocomplete="off">
+<fieldset id="smtpControls">
+<div class="smtpGrid">
+<label>SMTP 服务器<input id="smtpHost" required placeholder="smtp.example.com" maxlength="253" spellcheck="false"></label>
+<label>连接方式<select id="smtpPort"><option value="587">587 · STARTTLS</option><option value="465">465 · 隐式 TLS</option></select></label>
+<label>上游账号<input id="smtpUser" required maxlength="256" autocomplete="off" spellcheck="false"></label>
+<label>上游密码或应用专用密码<input id="smtpPassword" type="password" required maxlength="2048" autocomplete="new-password" placeholder="每次保存都需重新输入"></label>
+</div>
+<fieldset id="senderChoices"><legend>允许发件的本地邮箱</legend><div id="senders"></div></fieldset>
+<p>仅允许公网 SMTP 服务。保存前会验证 TLS 和账号密码，不会发送邮件。验证失败保留原配置。</p>
+<div class="actions"><button id="smtpRemove" type="button" class="danger" hidden>停用并删除凭证</button><button id="smtpSave" class="primary">验证并保存</button></div>
+</fieldset></form><p id="smtpResult" role="status"></p></details>
+<details id="submissions"><summary>发件提交 · 本次启动最近 20 条</summary>
+<p>仅记录进入 DATA 阶段的提交。上游接受不代表最终送达。</p>
+<div class="scroll"><table><thead><tr><th>追踪号</th><th>提交时间</th><th>SMTP</th><th>结果</th></tr></thead><tbody id="outbox"></tbody></table></div></details>
+<details id="deliveries" hidden><summary>本地收件队列 · 最近 20 个任务</summary>
+<div class="scroll"><table><thead><tr><th>任务</th><th>入队时间</th><th>尝试次数</th><th>状态</th></tr></thead><tbody id="jobs"></tbody></table></div></details>
+</section>
 <div class="row"><div><small>MAILBOXES</small><h1>邮箱管理</h1><p id="summary"></p></div><button class="primary" id="add">＋ 新建邮箱</button></div>
-<div class="panel"><div class="tools"><input type="search" id="search" placeholder="搜索邮箱地址" aria-label="搜索邮箱地址"><select id="filter" aria-label="状态"><option value="">全部状态</option><option value="true">已启用</option><option value="false">已停用</option></select><button id="refresh">刷新</button></div>
-<div class="scroll"><table><thead><tr><th>邮箱地址</th><th>状态</th><th>容量上限</th><th>操作</th></tr></thead><tbody id="rows"></tbody></table></div><p id="empty" hidden>没有符合条件的邮箱。</p></div>
-<p role="status" id="notice"></p></section>
+<div class="panel"><div class="tools"><input type="search" id="search" placeholder="搜索邮箱或别名" aria-label="搜索邮箱或别名"><select id="filter" aria-label="状态"><option value="">全部状态</option><option value="true">已启用</option><option value="false">已停用</option></select><button id="refresh">刷新</button></div>
+<div class="scroll"><table><thead><tr><th>邮箱地址</th><th>状态</th><th>已用 / 配额</th><th>操作</th></tr></thead><tbody id="rows"></tbody></table></div><p id="empty" hidden>没有符合条件的邮箱。</p></div>
+<p role="status" id="notice"></p>
+<details id="audit"><summary>邮箱操作记录 · 最近 100 条</summary>
+<div class="scroll"><table><thead><tr><th>时间</th><th>邮箱</th><th>操作</th><th>变更</th></tr></thead><tbody id="history"></tbody></table></div></details></section>
 <section id="org" hidden></section><p id="orgError" role="alert"></p>
 <footer>© 2026 RelayMe Postmaster contributors · 不提供担保 · <a href="https://github.com/dustinyounglee/relayme-postmaster/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0-only</a> · <a href="https://github.com/dustinyounglee/relayme-postmaster" target="_blank" rel="noopener noreferrer">上游源代码</a></footer>
 </main>
 <dialog id="editor"><form id="edit"><h2 id="title"></h2><p id="target"></p>
 <label id="addressField">邮箱地址<input type="email" id="address" placeholder="name@example.com" autocomplete="off"></label>
 <label id="passwordField">新密码（8–72 字节）<input type="password" id="password" autocomplete="new-password"></label>
+<label id="aliasField">同域收件别名<input type="email" id="alias" autocomplete="off"></label>
 <label id="quotaField">容量上限（MiB，0 表示不限）<input type="number" min="0" max="8589934591" step="any" id="quota"></label>
 <p id="warning"></p><p id="error" role="alert"></p><div class="actions"><button type="button" id="cancel">取消</button><button class="primary" id="save">保存</button></div>
 </form></dialog></body></html>

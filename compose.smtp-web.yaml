@@ -1,0 +1,10 @@
+# Optional, mutually exclusive with compose.smtp.yaml. No Gateway fallback.
+services:
+  postmaster:
+    environment:
+      PM_OUTBOUND: managed
+      PM_SMTP_CONFIG: /run/managed-smtp/relay.json
+    volumes:
+      - smtp-settings:/run/managed-smtp
+volumes:
+  smtp-settings:

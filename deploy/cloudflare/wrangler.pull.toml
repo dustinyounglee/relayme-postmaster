@@ -1,0 +1,15 @@
+name = "postmaster-pull-test"
+main = "worker.mjs"
+compatibility_date = "2026-01-01"
+workers_dev = false
+preview_urls = false
+
+[vars]
+MODE = "pull"
+DOMAIN = "example.test"
+RECIPIENTS = "blind@example.test"
+KEY_NAME = "first"
+
+[[r2_buckets]]
+binding = "SPOOL"
+bucket_name = "postmaster-pull-test"

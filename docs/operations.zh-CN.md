@@ -30,7 +30,7 @@ unset pw
 bin/postmaster-v2 serve
 ```
 
-默认 `direct` 仅在进程所在网络命名空间监听 `127.0.0.1:10024` 接收隐式 TLS LMTP。没有 Gateway 身份时仍能本地收件和登录，外发返回 451，绝不直接向互联网 MX 投递。IMAP 和 SMTP 登录名均为完整邮箱地址。465 使用隐式 TLS；587 强制 STARTTLS。SMTP 信封发件人和唯一的 From 头都须匹配认证账号，暂不支持代发。已发送副本由客户端通过 IMAP 保存。
+默认 `direct` 仅在进程所在网络命名空间监听 `127.0.0.1:10024` 接收隐式 TLS LMTP。没有 Gateway 身份时仍能本地收件和登录，未选用[自定义 SMTP 中继](smtp-relay.md)时外发返回 451，绝不直接向互联网 MX 投递。IMAP 和 SMTP 登录名均为完整邮箱地址。465 使用隐式 TLS；587 强制 STARTTLS。SMTP 信封发件人和唯一的 From 头都须匹配认证账号，暂不支持代发。已发送副本由客户端通过 IMAP 保存。
 
 ## 空卷首次启动及管理员登录
 
@@ -80,11 +80,32 @@ docker compose up -d
 | 方法与路径 | 请求示例 | 成功 |
 |---|---|---|
 | GET `/api/v2/mailboxes` | 无 | 200，邮箱列表 |
+| GET `/api/v2/mailboxes/details` | — | 200, 用量和别名 |
+| GET `/api/v2/mailboxes/audit` | — | 200, 最近 100 条邮箱操作 |
+| PUT `/api/v2/mailboxes/{address}/alias` | `{"alias":"team@example.com","active":true}` | 204 |
 | POST `/api/v2/mailboxes` | `{"address":"sales@example.com","password":"<新密码>","quota_bytes":1073741824}` | 201 |
 | PATCH `/api/v2/mailboxes/{address}` | `{"enabled":false}` 或 `{"quota_bytes":0}` | 200 |
 | PUT `/api/v2/mailboxes/{address}/password` | `{"password":"<新密码>"}` | 204 |
 
+用量取自 Mox 的邮件配额计数，不是磁盘实际占用；无法读取时为 `null`，页面显示“未知”。别名仅支持同域收件，不能登录、发件或指向其他别名。`active:false` 移除后保留地址，只能为原邮箱恢复。主邮箱停用时别名同步拒收。同一 LMTP 事务同时指定主地址和别名只存一份。Gateway 快照包含启用的别名；独立接收器和 Worker 的静态白名单需手动同步。
+
+系统管理员可查看最近 100 条邮箱记录，含创建、调整容量、启停、密码重置和别名操作，不存密码或邮件内容。`password_pending` 表示重置结果未确认，需核查。不是组织操作或登录审计。升级会将 SQLite 结构迁移到 v3；先停服备份整卷，旧程序回退时恢复升级前备份，不要直接打开新库。
+
 配额为邮箱总量，0 表示不限，降低上限不会删除旧邮件。新域名仍需在云端单独配置接收路由和发件授权。停用会拒绝新登录、新收件和后续 SMTP 提交，不清除邮件。停用和改密会按邮箱撤销 IMAP、SMTPS 和 STARTTLS 会话；已完成的投递或已由远端接受的提交不能撤回。没有永久删除操作。SQLite 与 Mox 是不同存储，启动时按 SQLite 重建动态配置，备份时必须停服且保留整个数据目录。
+
+## 系统概览（仅系统管理员）
+
+登录或点击“刷新”时，页面通过 `GET /api/v2/overview` 读取收件方式、发件配置、隧道状态和数据卷所在文件系统的可用空间。未注册 Gateway 是独立运行的正常情况。发件中继只显示选中的配置，不代表验证了上游连通性。邮箱用量与磁盘占用含义不同。
+
+`compose.ingress.yaml` 单独挂载状态卷，只有接收器可写。原生部署可为两个进程设置相同的 `PM_STATUS_DIR`，预先建立专用空目录，使用同一服务 UID，Postmaster 只需读取权限。不要共享邮件卷、数据库或配置目录。接收器每 10 秒原子替换 `ingress-status.json`；超过 45 秒的快照在下次读取时显示过期，不当作队列为空。未配置状态目录时只显示本地 LMTP 或 Gateway 隧道。
+
+待投数包含已领取但未完成的任务。隔离数及最近 20 个任务只覆盖本机接收器 SQLite，不包括云端 R2、Gateway 或 SMTP 发件队列。状态中不含邮件地址、正文、主题或凭证。
+
+R2 拉取模式另显示各入口最近一次完整扫描中未能处理或删除的对象总数，并标注最早的扫描完成时间。这不是桶的实时对象数。任一入口列举失败、尚未完成首次扫描，或超出轮询间隔 120 秒仍无新完整扫描时，不显示合计。删除未确认的对象也可能已在本地入队，不能把这两个计数相加当作邮件数。
+
+系统管理员可点击“测试 SMTP 连接”（空正文 `POST /api/v2/overview/smtp-test`，需 `X-Postmaster: 1`）。只连接已配置的 SMTP 上游、验证 TLS 和认证，不发信，不接收自定义目标。最多等待 15 秒，完成后冷却 10 秒。成功不能证明发件权限或最终送达。
+
+发件面板仅保留本次进程最近 20 条 DATA 阶段提交的追踪号、时间、本地 SMTP 回应码和回执写入状态。认证或 MAIL/RCPT 阶段的拒绝不在其中。250 只表示上游接受，无自动重投；回执写入失败时请先核对上游记录，避免重复发信。
 
 ## 已有证书或 Gateway 的手动部署（默认 ./data 挂载）
 
@@ -131,7 +152,7 @@ docker build --platform linux/$arch -t relayme-postmaster-v2:dev .
 docker save -o bin/relayme-$arch.tar relayme-postmaster-v2:dev
 ```
 
-将归档和 `compose.yaml` 交付给对应架构的测试机。客户机 `docker load -i relayme-amd64.tar` 后跳过 `docker compose build`，使用 `docker compose up -d --no-build --pull never`。离线只指不需现场下载构建依赖；注册、隧道和外发仍需要访问 Gateway。
+将归档和 `compose.yaml` 交付给对应架构的测试机。客户机 `docker load -i relayme-amd64.tar` 后跳过 `docker compose build`，使用 `docker compose up -d --no-build --pull never`。离线只指不需现场下载构建依赖；注册、Gateway 隧道及托管外发仍需要访问 Gateway；独立外发需能连接所选中继。
 
 ## 可靠投递与会话
 

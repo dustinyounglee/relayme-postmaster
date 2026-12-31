@@ -4,7 +4,7 @@ English · [简体中文](README.zh-CN.md) · [Mail routing](docs/mail-routing.m
 
 **A self-hosted mailbox server for teams behind NAT or on networks that restrict port 25.** Keep messages on your own NAS or server, read them with an IMAP client, and let one public mail server receive mail for several domains.
 
-> **V2 · Development preview.** You can run Postmaster and receive mail from a trusted relay without a RelayMe account. **Sending currently requires a compatible Gateway**, which is not included in this repository. Use test data for now.
+> **V2 · Development preview.** You can run Postmaster and receive mail from a trusted relay without a RelayMe account. Send via a [custom SMTP relay](docs/smtp-relay.md) or a compatible Gateway (not included). Use test data for now.
 
 ## Why separate the mailbox from the mail server on the Internet?
 
@@ -44,19 +44,21 @@ docker compose exec -T postmaster /postmaster-v2 setup-code
 2. Enter the one-time code. Create an administrator and a test mailbox with different passwords. Keep `PM_VOLUME` consistent across restarts, for example in a local `.env`.
 3. Connect an IMAP client to `localhost:993` using TLS, the full mailbox address and the mailbox password. Verify the certificate before trusting it. You should see an empty inbox.
 
-To see a message arrive **without a Gateway**, run the [isolated delivery and retrieval tests](docs/operations.md#local-tests). They use temporary mailboxes, not the one you just created. Sending to yourself over SMTP still requires a Gateway and returns `451` without one.
+To see a message arrive **without a Gateway**, run the [isolated delivery and retrieval tests](docs/operations.md#local-tests). They use temporary mailboxes, not the one you just created. Without either outbound route, submission returns `451`.
 
 ## Connecting to the Internet
 
 **Receiving:** Use a compatible Gateway or bring your own trusted relay that speaks LMTP with implicit TLS over a private network. Do not point an MX record at Postmaster or forward port 25 to its LMTP listener. Keep LMTP and the admin console off the public Internet.
 
-**Sending:** Clients submit authenticated mail on 465 (TLS) or 587 (STARTTLS). Postmaster forwards it over HTTPS to an authorized Gateway, never directly to destination MX servers. Receiving a domain does not grant permission to send for it.
+**Sending:** Clients submit authenticated mail on 465 (TLS) or 587 (STARTTLS). Postmaster forwards it to the selected SMTP relay or over HTTPS to an authorized Gateway, never directly to destination MX servers. Receiving a domain does not grant permission to send for it.
 
 **Privacy:** Messages pass through the relay you choose. Local storage does not make that relay blind to message contents. In tunnel mode the Gateway also receives hashes of active recipient addresses; these are not anonymous.
 
 ## Roadmap
 
-The next goal is to receive and reply to Internet mail without a RelayMe account. We plan to publish a Cloudflare Email Routing Worker and receiver for inbound mail, and support a user-selected SMTP relay for outbound mail. The hosted Gateway would also accept Cloudflare as an input alongside SMTP, reusing its domain routes. **These integrations are not available yet.**
+The next goal is to receive and reply to Internet mail without a RelayMe account. The [standalone HTTPS receiver](docs/ingress-v1.md) is available for local testing with a signed producer. The [Cloudflare Worker and Tunnel example](deploy/cloudflare/README.md) has only been tested locally. Custom outbound SMTP has passed loopback testing. The hosted Gateway would also accept Cloudflare as an input alongside SMTP, reusing its domain routes. **The full Cloudflare path is not available yet.**
+
+[R2 pull preview](deploy/cloudflare/PULL.md): receive through a private bucket without an inbound HTTPS endpoint or tunnel.
 
 [Compare deployment options and read the roadmap](docs/mail-routing.md) · [Configure team access](docs/operations.md#employees-and-shared-inboxes) · [Back up and restore](docs/operations.md#offline-backup-and-restore)
 
