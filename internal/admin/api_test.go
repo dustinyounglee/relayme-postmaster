@@ -1,11 +1,14 @@
 package admin
 
 import (
+	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dustinyounglee/relayme-postmaster/internal/engine"
 )
@@ -18,9 +21,6 @@ func (testDirectory) List() []engine.Mailbox {
 
 func TestConsoleAndAuthorization(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := Handler(dir, testDirectory{}); err == nil {
-		t.Fatal("missing token accepted")
-	}
 	if err := InitToken(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -32,30 +32,75 @@ func TestConsoleAndAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := strings.TrimSpace(string(data))
-	h, err := Handler(dir, testDirectory{})
+	h, err := Handler(dir, func() Directory { return testDirectory{} }, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		method, path, auth, body string
-		want                     int
-	}{
-		{"GET", "/", "", "", 200}, {"GET", "/admin.js", "", "", 200}, {"GET", "/admin.css", "", "", 200},
-		{"GET", "/api/v2/mailboxes", "wrong", "", 401}, {"GET", "/admin.token", "", "", 401},
-		{"GET", "/api/v2/mailboxes", token, "", 200},
-		{"POST", "/api/v2/mailboxes", token, `{"admin":true}`, 400},
-		{"POST", "/api/v2/mailboxes", token, `{} {}`, 400},
-		{"PATCH", "/api/v2/mailboxes/a@example.test", token, strings.Repeat(" ", 9000) + `{}`, 400},
-	} {
-		r := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
-		if tc.auth != "" {
-			r.Header.Set("Authorization", "Bearer "+tc.auth)
+	call := func(method, path, body string, cookie *http.Cookie, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("X-Postmaster", "1")
+		r.Header.Set("Authorization", "Bearer "+token)
+		if cookie != nil {
+			r.AddCookie(cookie)
 		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
-		body := w.Body.String()
-		if w.Code != tc.want || strings.Contains(body, token) || strings.Contains(body, "hidden@example.test") != (tc.auth == token && tc.want == 200) || w.Header().Get("Cache-Control") != "no-store" {
-			t.Errorf("%s %s: unexpected response status=%d", tc.method, tc.path, w.Code)
+		text := w.Body.String()
+		if w.Code != want || strings.Contains(text, token) || strings.Contains(text, "hidden@example.test") != (path == "/api/v2/mailboxes" && want == 200) || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s %s status %d", method, path, w.Code)
+		}
+		return w
+	}
+	for _, path := range []string{"/", "/admin.js", "/admin.css"} {
+		call("GET", path, "", nil, 200)
+	}
+	call("GET", "/admin.token", "", nil, 401)
+	call("GET", "/api/v2/mailboxes", "", nil, 401)
+	body, _ := json.Marshal(map[string]string{"username": "owner", "password": "fixture-only-password", "token": token})
+	resp := call("POST", "/api/v2/setup", string(body), nil, 204)
+	cookie := resp.Result().Cookies()[0]
+	if !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteStrictMode {
+		t.Fatal("insecure cookie")
+	}
+	call("POST", "/api/v2/setup", string(body), nil, 409)
+	call("GET", "/api/v2/mailboxes", "", nil, 401)
+	call("GET", "/api/v2/mailboxes", "", cookie, 200)
+	for _, b := range []string{`{"admin":true}`, `{} {}`, strings.Repeat(" ", 9000) + `{}`} {
+		call("POST", "/api/v2/mailboxes", b, cookie, 400)
+	}
+	for _, cross := range []bool{true, false} {
+		r := httptest.NewRequest("POST", "/api/v2/logout", nil)
+		r.AddCookie(cookie)
+		if cross {
+			r.Header.Set("Origin", "https://different.test")
+			r.Header.Set("X-Postmaster", "1")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 403 {
+			t.Fatal("unexpected cross-origin or missing header result", w.Code)
+		}
+	}
+	call("POST", "/api/v2/logout", "", cookie, 204)
+	call("GET", "/api/v2/mailboxes", "", cookie, 401)
+}
+func TestSessionExpiry(t *testing.T) {
+	now := time.Now()
+	a := access{sessions: map[[32]byte]session{}, now: func() time.Time { return now }}
+	r := httptest.NewRequest("GET", "/", nil)
+	r.AddCookie(&http.Cookie{Name: sessionName, Value: "fixture"})
+	id := cookieID(r)
+	for _, tc := range []struct {
+		age, idle time.Duration
+		ok        bool
+	}{{time.Minute, time.Minute, true}, {idleTimeout, idleTimeout, false}, {lifetime, time.Second, false}} {
+		a.sessions[id] = session{now.Add(-tc.age), now.Add(-tc.idle), 0}
+		if _, ok := a.identity(r); ok != tc.ok {
+			t.Fatal(tc)
+		}
+		if _, exists := a.sessions[id]; exists != tc.ok {
+			t.Fatal("stale session not removed")
 		}
 	}
 }

@@ -13,10 +13,11 @@ mkdir -p bin
 CGO_ENABLED=0 go build -o bin/postmaster-v2 ./cmd/postmaster
 go test -race ./...
 go vet ./...
+python3 tests/setup.py
 python3 tests/smoke.py
 ```
 
-The Python tests use temporary data and loopback ports. They cover LMTP delivery, IMAPS reads, stable UIDs across restarts, SMTP authentication, access revocation and restore. Go tests use a simulated Gateway for registration, signed requests, submission and tunneled delivery. No public mail delivery is involved.
+The Python tests use temporary data and loopback ports. They cover first boot, administrator recovery, LMTP delivery, IMAPS reads, stable UIDs across restarts, SMTP authentication, access revocation and restore. Go tests use a simulated Gateway for registration, signed requests, submission and tunneled delivery. No public mail delivery is involved.
 
 For a persistent native instance, supply `data/tls/fullchain.pem` and `data/tls/privkey.pem` for your hostname. This example uses unprivileged ports:
 
@@ -31,21 +32,52 @@ bin/postmaster-v2 serve
 
 The default direct LMTP listener is `127.0.0.1:10024` with implicit TLS. Use the full mailbox address for IMAP and SMTP. Both the envelope sender and the single `From` header must match the authenticated mailbox. Clients save their own Sent copies via IMAP.
 
-## Mailbox administration
+## First boot and administrator recovery
 
-Management is disabled by default. First create a mailbox and prepare TLS as described below. Stop the service and run `bin/postmaster-v2 admin-init` with the same `PM_DATA`, then start with `PM_ADMIN_ADDR=127.0.0.1:12600`. For Compose, with `PM_HOSTNAME` set:
+For a new Docker installation, keep `PM_VOLUME` consistent across commands and restarts. Save it in a local `.env` if needed. Existing bind mounts should stay unchanged.
+
+```bash
+export PM_VOLUME=postmaster-data
+docker compose up -d --build
+docker compose exec -T postmaster /postmaster-v2 setup-code
+```
+
+Open `https://localhost:12600/` on the host or via SSH forwarding. For a new volume, verify the three-month bootstrap certificate against the SHA-256 fingerprint in `docker compose logs postmaster` before entering credentials. Replace it with a trusted certificate. Never publish the console on the Internet.
+
+Enter the one-time code, administrator name (3–64 ASCII letters, digits, dots, hyphens or underscores, starting with a letter or digit), administrator password (12–72 bytes) and, on an empty installation, a first mailbox with a distinct password (8–72 bytes). Mail services start after setup. If interrupted, restart with the same volume and follow the prompts.
+
+The old bearer API has been replaced by sessions. Update scripts before upgrading. `admin.token` is now only a setup secret, not a recovery key. Keep it and `administrator.json` private. Native builds enable the wizard with `PM_ADMIN_ADDR=127.0.0.1:12600`; run `bin/postmaster-v2 setup-code` in another terminal with the same `PM_DATA`. Native management is off by default. Set `PM_ADMIN_ADDR` to an empty string to disable it in Compose.
+
+Reset a forgotten administrator password from a trusted host with the service stopped. This does not reset mailbox passwords. The native equivalent is `bin/postmaster-v2 admin-reset` with the new password on stdin.
 
 ```bash
 docker compose stop postmaster
-docker compose run --rm -T postmaster admin-init
-PM_ADMIN_ADDR=:12600 docker compose up -d postmaster
+read -rs -p 'New admin password: ' pw; echo
+printf '%s\n' "$pw" | docker compose run --rm -T postmaster admin-reset
+unset pw
+docker compose up -d
 ```
 
-Connect to HTTPS on port 12600 using a hostname matching the certificate and resolving to loopback. Use SSH forwarding for remote access. Never expose management publicly. Enter the token from `./data/admin.token` in the console. It grants full administrative access. Keep it out of URLs, logs and source control. To rotate it, stop the service, move the old token to a secure location and repeat initialization.
+## Employees and shared inboxes
+
+Each volume represents one company. Back up before upgrading. Existing mailboxes start unassigned. The system administrator creates departments and employees, assigns mailboxes, manages sharing and handles departures. That role alone does not grant web access to message contents.
+
+Company administrators manage the company, departments and employees other than company administrators. Department administrators see staff in their own department and its descendants. Both can share only their own mailboxes with visible staff. A department transfer clears shares received by that employee and shares on their mailboxes.
+
+Employees sign in separately on the same HTTPS page. They can see receipt times and sizes for the latest 50 messages in enabled inboxes they own or have been granted, and download `.eml` without marking mail as read. This does not grant IMAP sharing, access to other folders or permission to send. Downloads already started cannot be recalled.
+
+On departure, choose an active successor. The departing employee is disabled, their incoming grants are removed and ownership transfers while messages and other readers remain. Reassignment and departure invalidate old mailbox passwords and client connections. Set fresh passwords for clients. First assignment does not rotate an existing password; reset it if previously shared. Mox rotates credentials before the SQLite ownership transaction. If interrupted, check ownership, retry the transfer and reset affected passwords.
 
 ## Management API
 
-Use `Authorization: Bearer <token>`. JSON request bodies are limited to 8 KiB.
+All writes require `X-Postmaster: 1`. JSON bodies are limited to 8 KiB. See `org_test` in [the smoke tests](../tests/smoke.py) for examples.
+
+- `GET /api/v2/session` reports `setup`, `first_mailbox` and `authenticated`.
+- `POST /api/v2/setup` accepts `token`, `username`, `password` and, for an empty installation, `address` and `mail_password`. `POST /api/v2/login` accepts `username` and `password`. Prefix employee usernames with `@` (automatic in the UI). Both endpoints return 204 and a Secure, HttpOnly, SameSite=Strict cookie on success. Send it with subsequent requests.
+- `POST /api/v2/logout` revokes the session. Sessions expire after 30 idle minutes, eight hours total or a restart. Five failures in five minutes per connecting IP trigger rate limiting (429); proxies can cause users to share a limit.
+- `GET /api/v2/org` returns the permitted organization view. `POST /api/v2/org` accepts actions `company`, `department`, `employee`, `assign`, `share`, `unshare`, `depart`. `GET /api/v2/inbox?address=...` lists messages; append `&message=ID` to download one.
+
+System administrator only:
 
 | Method and path | Example body | Success |
 | --- | --- | --- |
@@ -81,7 +113,7 @@ Compose maps host ports 993/465/587 to 1993/1465/1587 on loopback. Port 465 uses
 
 ## Storage and delivery guarantees
 
-One process must own `PM_DATA`. SQLite (`postmaster.db`, WAL mode) stores mailbox settings and quotas. Mox manages mailbox authentication, indexes and messages under `mail/`. The old V2 `mailboxes.json` is imported only on database creation. Do not edit generated `mox.conf` or `domains.conf` or access a running store from another process.
+One process must own `PM_DATA`. SQLite (`postmaster.db`, WAL mode) stores mailbox settings, organization records and employee password hashes. Mox manages mailbox authentication, indexes and messages under `mail/`. The old V2 `mailboxes.json` is imported only on database creation. Do not edit generated `mox.conf` or `domains.conf` or access a running store from another process.
 
 Allow space for temporary files as well as stored mail. The limit is 150 MiB per encoded message. An HTTP 202 from the Gateway confirms acceptance, not final delivery. For trusted LMTP ENVIDs consisting of `rm1-` plus 64 lowercase hexadecimal characters, receipts commit with message metadata per account and are retained at least 30 days. Keep upstream retries within that window and use new IDs for intentional resends. Ordinary LMTP does not guarantee exactly-once delivery; `Message-ID` is not a deduplication key.
 
@@ -112,7 +144,7 @@ PM_DATA="$PWD/data" bin/postmaster-v2 backup "$PWD/backups/mail.pmb"
 PM_DATA="$PWD/recovered" bin/postmaster-v2 restore "$PWD/backups/mail.pmb"
 ```
 
-For Compose, verify the original `./data` mount before stopping. Both output directories must be writable by UID 1000. The final restore target must not exist.
+For Compose, confirm the original `PM_VOLUME` before stopping. Both output directories must be writable by UID 1000. The final restore target must not exist.
 
 ```bash
 docker compose stop postmaster
@@ -122,6 +154,6 @@ docker compose run --rm -T -v "$PWD/backups:/archives:ro" -v "$PWD/../postmaster
   -e PM_DATA=/restore/data postmaster restore /archives/mail.pmb
 ```
 
-Use the restored `../postmaster-recovery/data` as the new host directory mounted at `/data` in Compose and protect it as live data. Retain the old volume for rollback. Use the same version, hostname and ports. Keep the original service offline while verifying logins, messages and attachments. Never run two instances with the same Gateway identity.
+Use the restored `../postmaster-recovery/data` as the new `PM_VOLUME` and protect it as live data. Retain the old volume for rollback. Use the same version, hostname and ports. Keep the original service offline while verifying logins, messages and attachments. Never run two instances with the same Gateway identity.
 
 Write archives outside the data directory on a trusted filesystem supporting hard links. Existing archives are not overwritten. The volume must not contain symlinks or device files. Locks and interrupted temporary transfers are excluded. Restore verifies the archive in a temporary directory before moving it to the new path.

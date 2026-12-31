@@ -2,9 +2,8 @@
 package admin
 
 import (
+	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
@@ -15,7 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
+	"strconv"
 
 	"github.com/dustinyounglee/relayme-postmaster/internal/engine"
 )
@@ -24,6 +23,10 @@ import (
 var web embed.FS
 
 type Directory interface {
+	EmployeeLogin(string, string) (int64, bool)
+	Organization(int64) (engine.Organization, error)
+	ChangeOrganization(int64, engine.OrgChange) error
+	Inbox(context.Context, int64, string, int64) ([]engine.Letter, io.ReadCloser, error)
 	List() []engine.Mailbox
 	Create(string, string, int64) (engine.Mailbox, error)
 	Update(string, *bool, *int64) (engine.Mailbox, error)
@@ -32,6 +35,9 @@ type Directory interface {
 
 // InitToken never prints credentials or overwrites an administrator's key.
 func InitToken(dir string) error {
+	if _, err := os.Stat(filepath.Join(dir, credentialFile)); !os.IsNotExist(err) {
+		return errors.New("administrator already initialized")
+	}
 	var key [32]byte
 	rand.Read(key[:])
 	f, err := os.OpenFile(filepath.Join(dir, "admin.token"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -42,16 +48,13 @@ func InitToken(dir string) error {
 	return errors.Join(err, f.Close())
 }
 
-func Handler(dir string, d Directory) (http.Handler, error) {
-	b, err := os.ReadFile(filepath.Join(dir, "admin.token"))
+func Handler(dir string, d func() Directory, setup func(string, string) error, ready func()) (http.Handler, error) {
+	a, err := newAccess(dir, setup)
 	if err != nil {
 		return nil, err
 	}
-	token := strings.TrimSpace(string(b))
-	if _, err := hex.DecodeString(token); err != nil || len(token) != 64 {
-		return nil, errors.New("admin.token must contain a 32-byte hex key")
-	}
-	expected := sha256.Sum256([]byte("Bearer " + token))
+	a.ready = ready
+	a.directory = d
 	files, err := fs.Sub(web, "web")
 	if err != nil {
 		return nil, err
@@ -59,7 +62,7 @@ func Handler(dir string, d Directory) (http.Handler, error) {
 	assets := http.FileServerFS(files)
 	mux := http.NewServeMux()
 	const base = "/api/v2/mailboxes"
-	mux.HandleFunc("GET "+base, func(w http.ResponseWriter, r *http.Request) { respond(w, 200, d.List(), nil) })
+	mux.HandleFunc("GET "+base, func(w http.ResponseWriter, r *http.Request) { respond(w, 200, d().List(), nil) })
 	mux.HandleFunc("POST "+base, func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Address  string `json:"address"`
@@ -69,7 +72,7 @@ func Handler(dir string, d Directory) (http.Handler, error) {
 		if !decode(w, r, &in) {
 			return
 		}
-		m, err := d.Create(in.Address, in.Password, in.Quota)
+		m, err := d().Create(in.Address, in.Password, in.Quota)
 		respond(w, 201, m, err)
 	})
 	mux.HandleFunc("PATCH "+base+"/{address}", func(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +83,7 @@ func Handler(dir string, d Directory) (http.Handler, error) {
 		if !decode(w, r, &in) {
 			return
 		}
-		m, err := d.Update(r.PathValue("address"), in.Enabled, in.Quota)
+		m, err := d().Update(r.PathValue("address"), in.Enabled, in.Quota)
 		respond(w, 200, m, err)
 	})
 	mux.HandleFunc("PUT "+base+"/{address}/password", func(w http.ResponseWriter, r *http.Request) {
@@ -90,9 +93,9 @@ func Handler(dir string, d Directory) (http.Handler, error) {
 		if !decode(w, r, &in) {
 			return
 		}
-		respond(w, http.StatusNoContent, nil, d.Password(r.PathValue("address"), in.Password))
+		respond(w, http.StatusNoContent, nil, d().Password(r.PathValue("address"), in.Password))
 	})
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
@@ -100,14 +103,76 @@ func Handler(dir string, d Directory) (http.Handler, error) {
 			assets.ServeHTTP(w, r)
 			return
 		}
-		got := sha256.Sum256([]byte(r.Header.Get("Authorization")))
-		if subtle.ConstantTimeCompare(expected[:], got[:]) != 1 {
-			w.Header().Set("WWW-Authenticate", "Bearer")
+		if r.Method != "GET" && r.Header.Get("X-Postmaster") != "1" {
+			http.Error(w, "missing request header", 403)
+			return
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v2/session":
+			a.state(w, r)
+			return
+		case "POST /api/v2/setup", "POST /api/v2/login":
+			a.authenticate(w, r)
+			return
+		case "POST /api/v2/logout":
+			a.logout(w, r)
+			return
+		}
+		uid, ok := a.identity(r)
+		if !ok {
 			http.Error(w, "unauthorized", 401)
 			return
 		}
-		mux.ServeHTTP(w, r)
-	}), nil
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v2/org":
+			o, err := d().Organization(uid)
+			respond(w, 200, o, err)
+		case "POST /api/v2/org":
+			var c engine.OrgChange
+			if !decode(w, r, &c) {
+				return
+			}
+			err := d().ChangeOrganization(uid, c)
+			if err == nil && c.Action == "depart" {
+				a.mu.Lock()
+				for key, s := range a.sessions {
+					if s.employee == c.ID {
+						delete(a.sessions, key)
+					}
+				}
+				a.mu.Unlock()
+			}
+			respond(w, 204, nil, err)
+		case "GET /api/v2/inbox":
+			q := r.URL.Query()
+			var mid int64
+			if q.Has("message") {
+				n, err := strconv.ParseInt(q.Get("message"), 10, 64)
+				if err != nil || n <= 0 {
+					respond(w, 0, nil, engine.ErrInvalid)
+					return
+				}
+				mid = n
+			}
+			list, reader, err := d().Inbox(r.Context(), uid, q.Get("address"), mid)
+			if err != nil || reader == nil {
+				respond(w, 200, list, err)
+				return
+			}
+			defer reader.Close()
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", `attachment; filename="message.eml"`)
+			if _, err = io.Copy(w, reader); err != nil {
+				panic(http.ErrAbortHandler)
+			}
+		default:
+			if uid != 0 {
+				respond(w, 0, nil, engine.ErrForbidden)
+				return
+			}
+			mux.ServeHTTP(w, r)
+		}
+	})), nil
 }
 
 func decode(w http.ResponseWriter, r *http.Request, dst any) bool {
@@ -123,6 +188,10 @@ func decode(w http.ResponseWriter, r *http.Request, dst any) bool {
 func respond(w http.ResponseWriter, status int, v any, err error) {
 	if err != nil {
 		switch {
+		case errors.Is(err, engine.ErrExpired):
+			http.Error(w, "unauthorized", 401)
+		case errors.Is(err, engine.ErrForbidden):
+			http.Error(w, "forbidden", 403)
 		case errors.Is(err, engine.ErrInvalid):
 			http.Error(w, engine.ErrInvalid.Error(), 400)
 		case errors.Is(err, engine.ErrMissing):

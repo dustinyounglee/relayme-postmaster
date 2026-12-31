@@ -42,7 +42,8 @@ def check_inbox(addr, password=PASS):
 def admin(method, path='', body=None, status=200, auth=True):
     conn = http.client.HTTPSConnection('127.0.0.1', ports['ADMIN_ADDR'], context=tls, timeout=6)
     try:
-        headers = {'Authorization': 'Bearer ' + token} if auth else {}
+        headers = {'X-Postmaster':'1'}
+        if auth: headers['Cookie'] = cookie
         conn.request(method, '/api/v2/mailboxes'+path, json.dumps(body) if body is not None else None, headers)
         res = conn.getresponse()
         data = res.read()
@@ -50,6 +51,20 @@ def admin(method, path='', body=None, status=200, auth=True):
         assert PASS.encode() not in data
         if data and status < 400:
             return json.loads(data)
+    finally:
+        conn.close()
+
+
+def authenticate(setup=False):
+    conn = http.client.HTTPSConnection('127.0.0.1', ports['ADMIN_ADDR'], context=tls, timeout=15)
+    try:
+        data = dict(username='operator', password=admin_pass)
+        if setup:
+            data['token'] = token
+        conn.request('POST','/api/v2/'+('setup' if setup else 'login'), json.dumps(data), {'X-Postmaster':'1'})
+        r = conn.getresponse()
+        assert r.status==204,r.status
+        return r.getheader('Set-Cookie').split(';')[0]
     finally:
         conn.close()
 
@@ -86,6 +101,82 @@ def stop(p):
             p.kill()
 
 
+def org_test():
+    def call(path='org', body=None, session=cookie, status=200):
+        conn = http.client.HTTPSConnection('127.0.0.1', ports['ADMIN_ADDR'], context=tls, timeout=15)
+        try:
+            conn.request('POST' if body is not None else 'GET', '/api/v2/'+path,
+                         json.dumps(body) if body is not None else None, {'X-Postmaster':'1','Cookie':session})
+            res = conn.getresponse()
+            data = res.read()
+            assert res.status == status, (res.status, path, data[:120])
+            if path == 'login' and status == 204:
+                return res.getheader('Set-Cookie').split(';')[0]
+            if res.getheader('Content-Disposition'):
+                assert 'attachment' in res.getheader('Content-Disposition')
+                return data
+            if data and status == 200:
+                return json.loads(data)
+        finally:
+            conn.close()
+
+    def change(action, session=cookie, status=204, **kw):
+        call(body=dict(action=action, **kw), session=session, status=status)
+
+    password = secrets.token_hex(16)
+    change('company', name='Example')
+    for name, parent in [('Sales',0),('East',1),('Other',0)]:
+        change('department', name=name, department=parent)
+    sessions = []
+    for login, department, role in [('lead',1,'manager'),('first',2,'member'),('second',1,'member'),('outside',3,'admin')]:
+        change('employee', login=login, name=login, department=department, role=role, password=password)
+        sessions.append(call('login', dict(username='@'+login,password=password), '', 204))
+    lead, first, second, outside = sessions
+    change('assign', address=USER, target=1)
+    change('assign', address=OTHER, target=2)
+    assert [u['Login'] for u in call(session=lead)['Employees']] == ['lead','first','second']
+    assert not call(session=first)['Employees']
+    for s in sessions:
+        call('mailboxes', session=s, status=403)
+        call('mailboxes', {}, s, 403)
+    change('employee',outside,403,id=4,role='admin',department=1,name='bad')
+    change('share',outside,403,address=USER,target=3)
+    change('share',lead,403,address=USER,target=4)
+    change('employee',id=1,name='lead',department=1,role='member')
+    change('share',lead,403,address=USER,target=2)
+    change('employee',id=1,name='lead',department=1,role='manager')
+    change('share',first,403,address=OTHER,target=3)
+    change('depart',lead,403,id=2,target=3)
+    inbox = 'inbox?address='+USER
+    call(inbox, session=outside, status=403)
+    for uid,s in [(2,first),(3,second)]:
+        change('share',lead,address=USER,target=uid)
+        mid = call(inbox,session=s)[0]['ID']
+        assert call(inbox+'&message='+str(mid),session=s) == MSG
+    change('unshare',lead,address=USER,target=2)
+    call(inbox+'&message='+str(mid), session=first,status=403)
+    change('share',lead,address=USER,target=2)
+    call('inbox?address='+OTHER+'&message=1', session=second,status=403)
+    change('depart',id=2,target=2,status=400)
+    old = imaplib.IMAP4_SSL('127.0.0.1',ports['IMAPS'],ssl_context=tls,timeout=5)
+    old.login(OTHER,PASS)
+    change('depart',id=2,target=3)
+    try:
+        old.noop()
+    except (imaplib.IMAP4.abort, ConnectionError, ssl.SSLError):
+        pass
+    else:
+        raise AssertionError('departed session survived')
+    old.shutdown()
+    login_denied(OTHER,PASS)
+    call(session=first,status=401)
+    call('login',dict(username='@first',password=password),'',401)
+    assert call('inbox?address='+OTHER,session=second)
+    assert call(inbox,session=second)
+    admin('PUT','/'+OTHER+'/password',{'password':PASS},204)
+    print('PASS staff roles, department isolation, shared EML, revocation and handover')
+
+
 binary = sys.argv[1] if len(sys.argv) > 1 else './bin/postmaster-v2'
 ports = {name: port() for name in ('IMAPS', 'SMTPS', 'SUBMISSION', 'LMTP', 'ADMIN_ADDR')}
 with tempfile.TemporaryDirectory() as temp:
@@ -104,6 +195,7 @@ with tempfile.TemporaryDirectory() as temp:
         subprocess.run([binary, 'mailbox-set', addr], input=PASS+'\n', text=True, env=env, check=True)
     subprocess.run([binary, 'admin-init'], env=env, check=True)
     token = (source/'admin.token').read_text().strip()
+    admin_pass = secrets.token_hex(16)
     added = 'new@second.test'
     updated = secrets.token_hex(16)
     proc = start()
@@ -111,6 +203,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert subprocess.run([binary,'backup',archive], env=env).returncode != 0
         assert not archive.exists()
         admin('GET', status=401, auth=False)
+        cookie = authenticate(True)
         assert len(admin('GET')) == 2
         admin('POST', body={'address': added, 'password': PASS, 'quota_bytes': 8}, status=201)
         admin('POST', body={'address': added.upper(), 'password': PASS}, status=409)
@@ -182,6 +275,7 @@ with tempfile.TemporaryDirectory() as temp:
                 assert c.data(MSG.replace(USER.encode(), OTHER.encode()))[0] == 553
                 assert c.mail(USER)[0] == c.rcpt(OTHER)[0] == 250
                 assert c.data(MSG)[0] == 451  # no Gateway, never fake success
+        org_test()
     finally:
         stop(proc)
     subprocess.run([binary,'backup',archive], env=env, check=True)
@@ -189,6 +283,13 @@ with tempfile.TemporaryDirectory() as temp:
     subprocess.run([binary,'restore',archive], env=env, check=True)
     proc = start()
     try:
+        admin('GET',status=401)
+        cookie = authenticate()
+        conn = http.client.HTTPSConnection('127.0.0.1',ports['ADMIN_ADDR'],context=tls,timeout=5)
+        conn.request('GET','/api/v2/org',headers={'Cookie':cookie})
+        org = json.loads(conn.getresponse().read())
+        conn.close()
+        assert org['Name']=='Example' and org['Boxes'][1]['Owner']==3 and org['Boxes'][0]['Readers']==[3]
         assert check_inbox(USER) == original
         check_inbox(OTHER)
         assert admin('GET')[-1] == {'address': added, 'enabled': False, 'quota_bytes': 4096}
