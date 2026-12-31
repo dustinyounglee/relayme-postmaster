@@ -158,7 +158,7 @@ func run(args []string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	s.Relay, err = server.LoadSMTPRelay(os.Getenv("PM_OUTBOUND"), os.Getenv("PM_SMTP_CONFIG"), dir)
+	err = s.ConfigureOutbound(os.Getenv("PM_OUTBOUND"), os.Getenv("PM_SMTP_CONFIG"))
 	if err != nil {
 		return err
 	}
@@ -167,7 +167,7 @@ func run(args []string) error {
 		if !errors.Is(err, os.ErrNotExist) || s.Tunnel {
 			return err
 		}
-		if s.Relay == nil {
+		if s.OutboundMode() == "none" {
 			log.Print("no Gateway identity: SMTP submission will return 451")
 		}
 	}
@@ -202,7 +202,7 @@ func run(args []string) error {
 			if ready != nil {
 				ready <- e
 			}
-		})
+		}, &s)
 		if err != nil {
 			return err
 		}

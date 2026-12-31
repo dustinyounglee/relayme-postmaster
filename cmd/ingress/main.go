@@ -27,6 +27,7 @@ type route struct {
 	Domain, Target, ServerName, CA string
 	Recipients                     []string
 	Pull                           *pullConfig
+	scanState                      pullState
 	Keys                           []struct{ Name, SecretHex string }
 	tls                            *tls.Config
 	allowed                        map[string]bool
@@ -159,6 +160,13 @@ func main() {
 	a.queue, err = openQueue(c.Data)
 	if err != nil {
 		log.Fatal(err)
+	}
+	if dir := os.Getenv("PM_STATUS_DIR"); dir != "" {
+		mode := "https"
+		if c.Listen == "" {
+			mode = "pull"
+		}
+		go a.publishLoop(dir, mode)
 	}
 	if c.Listen == "" {
 		for _, r := range a.routes {

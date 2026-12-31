@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,12 +12,21 @@ import (
 	"time"
 
 	"github.com/dustinyounglee/relayme-postmaster/internal/engine"
+	"github.com/dustinyounglee/relayme-postmaster/internal/overview"
 )
 
 type testDirectory struct{ Directory }
 
 func (testDirectory) List() []engine.Mailbox {
 	return []engine.Mailbox{{Address: "hidden@example.test", Enabled: true}}
+}
+
+func (testDirectory) Overview() overview.System        { return overview.System{Inbound: "direct"} }
+func (testDirectory) ProbeSMTP(context.Context) string { return "unconfigured" }
+
+func (testDirectory) SMTPSettings() overview.RelaySettings { return overview.RelaySettings{} }
+func (testDirectory) ChangeSMTP(context.Context, string, *overview.RelayInput, string) string {
+	panic("unexpected settings change")
 }
 
 func TestConsoleAndAuthorization(t *testing.T) {
@@ -32,7 +42,7 @@ func TestConsoleAndAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := strings.TrimSpace(string(data))
-	h, err := Handler(dir, func() Directory { return testDirectory{} }, nil, nil)
+	h, err := Handler(dir, func() Directory { return testDirectory{} }, nil, nil, testDirectory{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,6 +65,7 @@ func TestConsoleAndAuthorization(t *testing.T) {
 	for _, path := range []string{"/", "/admin.js", "/admin.css"} {
 		call("GET", path, "", nil, 200)
 	}
+	call("GET", "/api/v2/overview", "", nil, 401)
 	call("GET", "/admin.token", "", nil, 401)
 	call("GET", "/api/v2/mailboxes", "", nil, 401)
 	body, _ := json.Marshal(map[string]string{"username": "owner", "password": "fixture-only-password", "token": token})
@@ -66,6 +77,14 @@ func TestConsoleAndAuthorization(t *testing.T) {
 	call("POST", "/api/v2/setup", string(body), nil, 409)
 	call("GET", "/api/v2/mailboxes", "", nil, 401)
 	call("GET", "/api/v2/mailboxes", "", cookie, 200)
+	call("GET", "/api/v2/overview", "", cookie, 200)
+	call("GET", "/api/v2/settings/smtp", "", nil, 401)
+	call("GET", "/api/v2/settings/smtp", "", cookie, 200)
+	call("PUT", "/api/v2/settings/smtp", "{}", cookie, 403)
+	call("DELETE", "/api/v2/settings/smtp", "{}", cookie, 403)
+	call("POST", "/api/v2/overview/smtp-test", "", nil, 401)
+	call("POST", "/api/v2/overview/smtp-test", `{"host":"other.test"}`, cookie, 400)
+	call("POST", "/api/v2/overview/smtp-test", "", cookie, 200)
 	for _, b := range []string{`{"admin":true}`, `{} {}`, strings.Repeat(" ", 9000) + `{}`} {
 		call("POST", "/api/v2/mailboxes", b, cookie, 400)
 	}

@@ -139,7 +139,8 @@ func (s *Server) submission() *submission.Server {
 			return strings.ToLower(a.Username), nil
 		},
 		OnMail: func(_ context.Context, session *submission.Session, from submission.MailFrom) error {
-			if !session.Authenticated || !s.Mail.Has(session.Identity) || !strings.EqualFold(session.Identity, from.Address) || (s.Relay != nil && !s.Relay.senders[strings.ToLower(session.Identity)]) {
+			relay := s.activeRelay()
+			if !session.Authenticated || !s.Mail.Has(session.Identity) || !strings.EqualFold(session.Identity, from.Address) || (relay != nil && !relay.senders[strings.ToLower(session.Identity)]) {
 				return senderDenied
 			}
 			return nil
@@ -150,7 +151,7 @@ func (s *Server) submission() *submission.Server {
 			}
 			return nil
 		},
-		OnData: s.submit}
+		OnData: s.submit, OnDataReply: s.recordSubmission}
 }
 
 func (s *Server) submit(ctx context.Context, session *submission.Session, env submission.Envelope, r io.Reader) error {
@@ -173,8 +174,8 @@ func (s *Server) submit(ctx context.Context, session *submission.Session, env su
 		recipients[i] = r.Address
 	}
 	body := io.MultiReader(&prefix, r)
-	if s.Relay != nil {
-		if !s.Relay.senders[strings.ToLower(session.Identity)] || !strings.EqualFold(session.Identity, env.From.Address) || len(recipients) == 0 {
+	if relay := s.activeRelay(); relay != nil {
+		if !relay.senders[strings.ToLower(session.Identity)] || !strings.EqualFold(session.Identity, env.From.Address) || len(recipients) == 0 {
 			return senderDenied
 		}
 		for _, name := range []string{"Sender", "Resent-From", "Resent-Sender"} {
@@ -192,7 +193,10 @@ func (s *Server) submit(ctx context.Context, session *submission.Session, env su
 				}
 			}
 		}
-		return s.Relay.submit(ctx, s.Dir, session.Identity, recipients, body)
+		return relay.submit(ctx, s.Dir, session.Identity, recipients, body)
+	}
+	if s.managed != nil {
+		return relayUnavailable
 	}
 	err = s.Gateway.Submit(ctx, session.Identity, recipients, body)
 	if errors.Is(err, gateway.ErrRejected) {

@@ -110,7 +110,9 @@ func (a *adapter) fetchJob(ctx context.Context, r *route, key string) error {
 	return ack.Body.Close()
 }
 
-func (a *adapter) scan(ctx context.Context, r *route, cursor string) (string, error) {
+func (a *adapter) scan(ctx context.Context, r *route, cursor string) (next string, scanErr error) {
+	retained := 0
+	defer func() { r.scanState.page(cursor == "", next == "", retained, a.now().Unix(), scanErr) }()
 	q := url.Values{"list-type": {"2"}, "prefix": {"pull/"}, "max-keys": {"32"}}
 	if cursor != "" {
 		q.Set("continuation-token", cursor)
@@ -137,6 +139,7 @@ func (a *adapter) scan(ctx context.Context, r *route, cursor string) (string, er
 			return "", ctx.Err()
 		}
 		if err = a.fetchJob(ctx, r, key); err != nil {
+			retained++
 			reason := "transfer"
 			if errors.Is(err, errBody) {
 				reason = "invalid-or-expired"

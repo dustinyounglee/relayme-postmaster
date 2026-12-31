@@ -111,22 +111,39 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
     cfg = root/'ingress.json'
     route = dict(Domain='example.test',Target=env['PM_LMTP'],CA=str(crt),Recipients=[user],
                  Keys=[dict(Name='test-1',SecretHex=fixture['keyHex'])],
-                 Pull=dict(AccountID=account,Bucket='fixture',AccessKeyID='sample',SecretAccessKey='dummy',IntervalSeconds=5))
+                 Pull=dict(AccountID=account,Bucket='fixture',AccessKeyID='sample',SecretAccessKey='dummy',IntervalSeconds=60))
     cfg.touch(mode=0o600)
     cfg.write_text(json.dumps(dict(Data=str(root/'queue'),Routes=[route])))
     subprocess.run(['./bin/postmaster-v2','mailbox-set',user],input=password+'\n',text=True,env=env,check=True)
     testbin = root/'ingress.test'
     subprocess.run(['go','test','-c','-o',testbin,'./cmd/ingress'],check=True)
-    env.update(TEST_PULL_CONFIG=str(cfg),TEST_PULL_CA=str(crt))
+    status = root/'status'
+    status.mkdir()
+    def check_snapshot(retained):
+        path = status/'ingress-status.json'
+        for _ in range(80):
+            if path.exists():
+                text = path.read_text()
+                assert user not in text and task not in text and fixture['keyHex'] not in text
+                report = json.loads(text)
+                if report['pull']['at'] and report['pull']['retained'] == retained:
+                    assert report['pull']['failed'] == report['pull']['incomplete'] == 0
+                    assert report['pending'] == 1 and report['quarantine'] == 0
+                    return
+            time.sleep(.2)
+        raise AssertionError('missing pull status')
+    env.update(PM_STATUS_DIR=str(status), TEST_PULL_CONFIG=str(cfg),TEST_PULL_CA=str(crt))
     args = [testbin,'-test.run=^TestPullProcess$']
     p = launch(args)
     assert failed.wait(10), 'missing first DELETE'
+    check_snapshot(1)
     p.kill()
     p.wait()
     launch(args)
     assert deleted.wait(10), 'no re-ack after restart'
+    check_snapshot(0)
     launch(['./bin/postmaster-v2','serve'])
-    for _ in range(100):
+    for _ in range(260):
         with sqlite3.connect(root/'queue/ingress.db') as db:
             if db.execute('select state from jobs').fetchall() == [('done',)]:
                 break

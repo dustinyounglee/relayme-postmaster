@@ -95,6 +95,20 @@ The root-only log shows the latest 100 mailbox creation, quota, status, password
 
 Zero quota means unlimited. Lowering the quota or disabling a mailbox does not delete mail. Disabling blocks new logins, delivery and submission. Disabling or changing the password closes that mailbox’s IMAP and SMTP sessions, but cannot recall accepted mail. There is no permanent mailbox deletion endpoint.
 
+## System overview (root administrator only)
+
+At login and on refresh, `GET /api/v2/overview` reports the selected routes, live tunnel connection state and free space on the mailbox filesystem. An independent host does not need a Gateway identity. An outbound configuration is not a connectivity test.
+
+The ingress overlay uses a separate status volume mounted read-only by Postmaster. For native installations set `PM_STATUS_DIR` on both services to a dedicated directory accessible to the same service UID. Never share configuration or queue data this way. Ingress atomically replaces `ingress-status.json` every ten seconds. Snapshots older than 45 seconds are marked stale on read, never reported as empty. Without this directory only the local LMTP or tunnel transport is known.
+
+Pending (including in-flight), quarantine counts and the latest 20 jobs describe only the local ingress queue, not R2, hosted Gateway or SMTP. No message addresses, subjects, bodies or credentials are included.
+
+In pull mode, the separate R2 metric counts objects that failed processing or deletion during the latest complete scan of each route. It is not a live bucket count. Totals are hidden if a listing failed, has not completed, or is more than 120 seconds overdue. A failed deletion may already have a local queue entry; do not add the two figures together.
+
+Root administrators can check TLS and authentication for the configured SMTP relay with an empty `POST /api/v2/overview/smtp-test` and `X-Postmaster: 1`. No mail is sent, no arbitrary host is accepted, and a successful check does not verify sender permissions. The check takes at most 15 seconds and has a ten-second cooldown.
+
+The last 20 DATA-stage submission results are held in memory until restart. The trace, time, local SMTP code and reply write failure flag do not describe final delivery. Authentication and envelope-stage rejections are not included. Check the upstream before resending after a lost reply.
+
 ## Manual deployment and Gateway registration
 
 This alternative assumes the default `./data` mount and a stopped service. Give container UID/GID 1000 read/write access to the directory. Supply `tls/fullchain.pem` and `tls/privkey.pem` matching `PM_HOSTNAME`. Restrict private keys to the service user. For Gateway use, add the instance’s `registration.json` and internal certificate and key under `lmtp-tls/` with the same filenames. The certificate SAN must match the LMTP name configured upstream. Configure inbound routes and sender authorization separately on the Gateway.

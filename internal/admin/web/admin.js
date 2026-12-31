@@ -2,8 +2,14 @@
 const el = id => document.getElementById(id);
 const mib = 1048576;
 let items = [], action, target, setup = false, first = false, generation = 0;
+let smtpRevision = '';
 function showLogin(state = {}) {
+  smtpRevision = ''; el('smtpForm').reset(); el('smtpForm').hidden = true;
+  el('smtpPanel').open = false; el('senders').replaceChildren();
+  el('smtpMode').textContent = el('smtpResult').textContent = '';
   el('org').after(el('orgError')); el('org').replaceChildren(); el('org').hidden = true; el('orgError').textContent = '';
+  el('metrics').replaceChildren(); el('jobs').replaceChildren(); el('asOf').textContent = ''; el('deliveries').open = false;
+  el('outbox').replaceChildren(); el('submissions').open = false; el('probeResult').textContent = ''; el('probeRow').hidden = true;
   el('history').replaceChildren(); el('audit').open = false;
   generation++; items = []; target = null;
   el('editor').close(); el('edit').reset(); el('login').reset(); el('rows').replaceChildren();
@@ -41,6 +47,7 @@ async function api(method, path, body) {
 const request = (method, path='', body) => api(method, 'mailboxes'+path, body);
 function bytes(n) {
   if (n == null) return '未知';
+  if (n >= 1024 * mib) return `${(n / (1024 * mib)).toFixed(1)} GiB`;
   if (n < 1024) return `${n} B`;
   if (n < mib) return `${(n / 1024).toFixed(1)} KiB`;
   return `${(n / mib).toFixed(2)} MiB`;
@@ -86,11 +93,125 @@ function render() {
   }
   el('empty').hidden = rows.rows.length !== 0;
 }
+const probeLabels = {ok:'TLS 和认证通过，未发送邮件',unconfigured:'未配置 SMTP 中继',busy:'测试进行中或刚刚完成，请稍后再试',timeout:'连接超时',connect:'无法连接上游',tls:'TLS 握手或证书校验失败',mechanism:'上游未提供可用认证方式',auth:'上游认证失败'};
+function renderSMTP(cfg) {
+  const form = el('smtpForm'), mode = el('smtpMode'), choices = el('senders');
+  form.reset(); choices.replaceChildren(); el('smtpResult').textContent = '';
+  form.hidden = !cfg?.editable; smtpRevision = cfg?.revision || '';
+  if (!cfg) { mode.textContent = '无法读取设置，请刷新。'; return; }
+  if (!cfg.editable) {
+    mode.textContent = '发件方式由部署配置管理。如需网页编辑，请单独启用 compose.smtp-web.yaml。'; return;
+  }
+  mode.textContent = cfg.host ? `当前中继：${cfg.host}:${cfg.port}。保存后新提交立即使用新配置。` : '尚未配置中继。保存前不会外发，也不会切换到 Gateway。';
+  el('smtpHost').value = cfg.host; el('smtpPort').value = String(cfg.port || 587);
+  el('smtpUser').value = cfg.username; el('smtpRemove').hidden = !cfg.host;
+  for (const m of items.filter(m => m.enabled)) {
+    const label = document.createElement('label'), check = document.createElement('input');
+    check.type = 'checkbox'; check.value = m.address; check.checked = !!cfg.senders?.includes(m.address);
+    label.append(check,m.address); choices.append(label);
+  }
+  el('smtpSave').disabled = !choices.childElementCount;
+  if (!choices.childElementCount) choices.textContent = '请先创建或启用邮箱。';
+}
+el('smtpPanel').ontoggle = () => { if (!el('smtpPanel').open) el('smtpPassword').value = ''; };
+async function changeSMTP(remove) {
+  const current = generation, result = el('smtpResult'), body = {revision:smtpRevision};
+  if (remove) {
+    if (!confirm('停用中继并删除本地凭证？新提交将返回 451，不会改走 Gateway。')) return;
+  } else {
+    const senders = [...el('senders').querySelectorAll('input:checked')].map(c=>c.value);
+    if (!senders.length) { result.textContent = '请至少选择一个发件邮箱。'; return; }
+    body.settings = {host:el('smtpHost').value.trim(),port:Number(el('smtpPort').value),username:el('smtpUser').value.trim(),senders};
+    body.password = el('smtpPassword').value;
+  }
+  el('smtpPassword').value = ''; el('smtpControls').disabled = true;
+  result.textContent = remove ? '正在停用…' : '正在验证 TLS 和上游账号…';
+  try {
+    const reply = await api(remove?'DELETE':'PUT','settings/smtp',body);
+    const messages = {...probeLabels,storage:'不能写入配置目录',stale:'设置已变更，请刷新后重试',invalid:'请检查公网主机名、端口、账号及密码',readonly:'当前部署不允许修改'};
+    if (reply.result !== 'ok') { result.textContent = (messages[reply.result] || '操作失败')+'。本次未更改配置。'; return; }
+    try { await refresh(); } catch { if (generation === current) result.textContent = '更改已保存，列表刷新失败，请手动刷新。'; return; }
+    if (generation === current) result.textContent = remove ? '已停用中继并删除凭证。' : 'TLS 和认证通过，配置已生效。未发送测试邮件。';
+  } catch (err) { if (generation === current) result.textContent = err.message+' 请刷新确认当前配置。'; }
+  finally { el('smtpControls').disabled = false; }
+}
+el('smtpForm').onsubmit = event => {event.preventDefault();changeSMTP(false);};
+el('smtpRemove').onclick = () => changeSMTP(true);
+
+el('probe').onclick = async () => {
+  const button = el('probe'), result = el('probeResult'), current = generation;
+  button.disabled = true; result.textContent = '正在检查 TLS 和认证…';
+
+  try {
+    const response = await api('POST','overview/smtp-test');
+    if (generation === current) result.textContent = probeLabels[response.result] || '连接测试失败';
+  } catch (err) { if (generation === current) result.textContent = err.message; }
+  finally { button.disabled = false; }
+};
+function renderSubmissions(entries) {
+  const rows = el('outbox'); rows.replaceChildren();
+  for (const entry of entries || []) {
+    const row = rows.insertRow();
+    let result = entry.code === 250 ? '上游已接受' : entry.code < 500 ? '临时失败' : '拒绝提交';
+    if (entry.reply_lost) result += ' · 客户端回执写入失败';
+    for (const v of [entry.trace || '—',new Date(entry.at*1000).toLocaleString(),entry.code,result]) row.insertCell().textContent = v;
+  }
+  if (!rows.rows.length) {const cell = rows.insertRow().insertCell();cell.colSpan=4;cell.textContent='暂无发件提交';}
+}
+function renderOverview(status) {
+  const metrics = el('metrics'), jobs = el('jobs');
+  metrics.replaceChildren(); jobs.replaceChildren(); el('deliveries').hidden = true;
+  el('asOf').textContent = '读取于 ' + new Date().toLocaleTimeString();
+  function metric(title, text, hint, warn = false) {
+    const box = document.createElement('div'), label = document.createElement('span');
+    const value = document.createElement('strong'), note = document.createElement('p');
+    label.textContent = title; value.textContent = text; note.textContent = hint;
+    if (warn) box.className = 'attention';
+    box.append(label,value,note); metrics.append(box);
+  }
+  el('probeRow').hidden = status?.outbound !== 'smtp';
+  if (!el('probe').disabled) el('probeResult').textContent = '';
+  el('submissions').hidden = !status; renderSubmissions(status?.submissions);
+  if (!status) { metric('服务状态','读取失败','请刷新重试',true); return; }
+  const {inbound,outbound,tunnel,disk,snapshot,queue:q} = status;
+  const stale = snapshot === 'stale' || snapshot === 'unavailable';
+  const receive = {direct:'直连 LMTP',tunnel:'Gateway 隧道',pull:'R2 主动拉取',https:'HTTPS 推送'};
+  const send = {none:'未配置',gateway:'Gateway',smtp:'自定义 SMTP'};
+  const note = {connected:'隧道已连接',disconnected:'隧道未连接，正在重试',off:'私网 LMTP'};
+  metric('收件入口',stale ? '接收器状态未知' : receive[inbound], stale ? (snapshot === 'stale' ? '快照已过期' : '未收到有效快照') : note[tunnel],stale || tunnel === 'disconnected');
+  metric('发件中继',send[outbound],outbound === 'none' ? '提交将返回 451' : '已配置，非送达状态');
+  const unknown = items.some(m => m.used_bytes == null);
+  metric('邮箱用量',unknown ? '统计不完整' : bytes(items.reduce((sum,m) => sum+m.used_bytes,0)),`${items.filter(m=>m.enabled).length} / ${items.length} 个邮箱已启用`);
+  metric('数据盘可用空间',disk ? bytes(disk.available) : '未知',disk ? `共 ${bytes(disk.total)}` : '无法读取磁盘统计',disk && disk.available < disk.total * 0.1);
+  if (!q) return;
+  if (q.mode === 'pull') {
+    const p = q.pull;
+    if (!p || !p.routes || p.failed || p.incomplete) {
+      metric('R2 扫描','数据不完整', p ? `${p.failed} 个入口列举失败 · ${p.incomplete} 个尚无近期完整扫描` : '等待首次扫描', true);
+    } else {
+      metric('R2 未确认对象',String(p.retained),`${p.routes} 个入口 · 最早扫描完成于 ${new Date(p.at*1000).toLocaleTimeString()}`,p.retained>0);
+    }
+  }
+  metric('本地待投递',String(q.pending),q.oldest ? '最早入队 '+new Date(q.oldest*1000).toLocaleString() : '没有待投任务');
+  metric('本地已隔离',String(q.quarantine),q.quarantine ? '原文已保留，请人工核查' : '没有隔离任务',q.quarantine>0);
+  el('asOf').textContent = '接收器快照 '+new Date(q.at*1000).toLocaleTimeString();
+  el('deliveries').hidden = false;
+  const states = {pending:'待投递',done:'已投递',quarantine:'已隔离'};
+  for (const job of q.recent || []) {
+    const row = jobs.insertRow();
+    for (const v of ['#'+job.number,new Date(job.created*1000).toLocaleString(),job.attempts,states[job.state]]) row.insertCell().textContent = v;
+  }
+  if (!jobs.rows.length) {const cell = jobs.insertRow().insertCell();cell.colSpan=4;cell.textContent='暂无本地收件任务';}
+}
 async function refresh() {
   const org = await api('GET','org');
   if (org.Role === 'root') {
-    const [details,history] = await Promise.all([request('GET','/details'), request('GET','/audit')]);
-    items = details; render(); renderHistory(history);
+    const current = generation;
+    const [details,history,status,relay] = await Promise.all([
+      request('GET','/details'), request('GET','/audit'), api('GET','overview').catch(()=>null), api('GET','settings/smtp').catch(()=>null)
+    ]);
+    if (current !== generation) return;
+    items = details; render(); renderHistory(history); renderOverview(status); renderSMTP(relay);
   }
   el('directory').hidden = org.Role !== 'root';
   el('login').hidden = true; el('logout').hidden = false;

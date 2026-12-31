@@ -17,6 +17,7 @@ import (
 	"strconv"
 
 	"github.com/dustinyounglee/relayme-postmaster/internal/engine"
+	"github.com/dustinyounglee/relayme-postmaster/internal/overview"
 )
 
 //go:embed web/index.html web/admin.js web/admin.css
@@ -51,7 +52,14 @@ func InitToken(dir string) error {
 	return errors.Join(err, f.Close())
 }
 
-func Handler(dir string, d func() Directory, setup func(string, string) error, ready func()) (http.Handler, error) {
+type Runtime interface {
+	Overview() overview.System
+	ProbeSMTP(context.Context) string
+	SMTPSettings() overview.RelaySettings
+	ChangeSMTP(context.Context, string, *overview.RelayInput, string) string
+}
+
+func Handler(dir string, d func() Directory, setup func(string, string) error, ready func(), runtime Runtime) (http.Handler, error) {
 	a, err := newAccess(dir, setup)
 	if err != nil {
 		return nil, err
@@ -64,6 +72,54 @@ func Handler(dir string, d func() Directory, setup func(string, string) error, r
 	}
 	assets := http.FileServerFS(files)
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v2/overview", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, runtime.Overview(), nil) })
+	mux.HandleFunc("POST /api/v2/overview/smtp-test", func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength != 0 || r.URL.RawQuery != "" {
+			respond(w, 0, nil, engine.ErrInvalid)
+			return
+		}
+		result := runtime.ProbeSMTP(r.Context())
+		respond(w, 200, map[string]string{"result": result}, nil)
+	})
+	const smtpPath = "/api/v2/settings/smtp"
+	mux.HandleFunc("GET "+smtpPath, func(w http.ResponseWriter, r *http.Request) { respond(w, 200, runtime.SMTPSettings(), nil) })
+	for _, method := range []string{"PUT", "DELETE"} {
+		mux.HandleFunc(method+" "+smtpPath, func(w http.ResponseWriter, r *http.Request) {
+			if !runtime.SMTPSettings().Editable {
+				respond(w, 0, nil, engine.ErrForbidden)
+				return
+			}
+			var in struct {
+				Revision string               `json:"revision"`
+				Settings *overview.RelayInput `json:"settings"`
+				Password string               `json:"password"`
+			}
+			if !decode(w, r, &in) {
+				return
+			}
+			if in.Revision == "" || (method == "DELETE") != (in.Settings == nil) {
+				respond(w, 0, nil, engine.ErrInvalid)
+				return
+			}
+			if in.Settings != nil {
+				allowed := map[string]bool{}
+				for _, m := range d().List() {
+					if m.Enabled {
+						allowed[m.Address] = true
+					}
+				}
+				for _, addr := range in.Settings.Senders {
+					if !allowed[addr] {
+						respond(w, 0, nil, engine.ErrInvalid)
+						return
+					}
+				}
+			}
+			result := runtime.ChangeSMTP(r.Context(), in.Revision, in.Settings, in.Password)
+			log.Printf("administrator SMTP settings method=%s result=%s", method, result)
+			respond(w, 200, map[string]string{"result": result}, nil)
+		})
+	}
 	const base = "/api/v2/mailboxes"
 	mux.HandleFunc("GET "+base, func(w http.ResponseWriter, r *http.Request) { respond(w, 200, d().List(), nil) })
 	mux.HandleFunc("GET "+base+"/details", func(w http.ResponseWriter, r *http.Request) {

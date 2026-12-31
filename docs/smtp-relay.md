@@ -2,7 +2,24 @@
 
 不需要 Gateway 身份。客户端仍用本地完整邮箱地址和邮箱密码登录 465（隐式 TLS）或 587（STARTTLS）；只有 Postmaster 使用中继账号。收信配置不会自动开通发件权限。先在供应商处验证域名和发件地址，并按供应商要求配置 SPF、DKIM 和退信路径。
 
-## 配置
+## 网页配置（可选，Linux / macOS / Docker）
+
+只希望在网页填写上游账号时，**单独使用** `compose.smtp-web.yaml`，不要同时使用只读 `compose.smtp.yaml`。在保留原项目名、数据卷及其他 overlay 的情况下启动：
+
+```sh
+docker compose -f compose.yaml -f compose.smtp-web.yaml up -d --build postmaster
+```
+
+若使用收件 overlay，请在 `compose.smtp-web.yaml` 前继续传入 `-f compose.ingress.yaml`，并保留原 profile。原生运行可设置 `PM_OUTBOUND=managed` 和 `PM_SMTP_CONFIG=/absolute/private/managed/relay.json`，先创建独立的 0700 目录，归运行用户所有，位于邮箱卷之外。无需手写 JSON。不要用同一目录运行多个实例。
+
+1. 登录系统管理员，在系统概览打开 **发件设置 · SMTP 中继**。只读模式不能在网页修改，升级不会自动开启写入。
+2. 填写公网 SMTP 主机名、587 STARTTLS 或 465 隐式 TLS、上游账号和应用密码，勾选至少一个启用的本地邮箱。私网服务器、自签 CA 或自定义端口请使用下方文件模式。
+3. 点击 **验证并保存**。后台通过系统信任链验证证书并认证，不发送邮件，也不验证供应商是否授权所有发件地址。每次保存都须重新输入密码。探测和保存共用 10 秒冷却。新配置在原子替换成功后立即用于新的 DATA 提交；已开始的投递可能使用旧配置。验证或写入失败不替换当前配置。多窗口编辑时旧页面需刷新。
+4. **停用并删除凭证** 删除当前文件，不会回退到 Gateway。未配置或停用时外发返回 451。若要恢复托管发信，明确切回 Gateway 模式。不要用 `down -v` 切换配置。
+
+凭证以明文保存于独立的 `smtp-settings` 卷（文件权限 0600），不是数据库加密存储；使用加密磁盘并单独保护备份，不把配置卷挂给其他服务。网页及管理 API 不返回密码。系统管理员可更改外发目的地，务必限制后台访问；日志仅记录设置请求的方法和结果类别。管理 API：`GET /api/v2/settings/smtp` 读取设置与版本，`PUT` 提交 `revision`、`settings`（`host`、`port`、`username`、`senders`）及单独的 `password`，`DELETE` 只提交 `revision`。写请求携带 `X-Postmaster: 1`，以返回的 `result: ok` 判断成功。
+
+## 文件配置（只读）
 
 在 `PM_DATA` 和代码仓库之外创建独立私有目录，把下列模板保存为 `relay.json`。替换示例值，不要把真实凭证写入 Git、Compose 或启动参数。目录限服务账号访问，文件权限 0600 或 0400，容器内 UID 1000 需可读。Windows 原生部署请单独限制文件 ACL。该凭证不随邮箱卷备份，需单独安全保管。
 
@@ -45,5 +62,7 @@ docker compose -f compose.yaml -f compose.smtp.yaml up -d --build postmaster
 上游若在接收之后发生退信，通常按信封发件人或供应商的回弹规则处理。确保发件地址可以收信，并检查供应商控制台；Postmaster 不轮询上游，也不承诺自动关联异步退信。运行 `go build -o bin/postmaster-v2 ./cmd/postmaster && python3 tests/relay.py` 可在回环网络验证两种 TLS、拒收、超时和模拟退信。未验证真实供应商的送达率或回弹策略。
 
 ## English quick reference
+
+For optional web management, use `compose.smtp-web.yaml` instead of the read-only SMTP overlay. The root administrator can select enabled mailboxes, verify the upstream and save changes without restarting. Only public hostnames on 465 or 587 are supported. Enter the application password on every save. The private `smtp-settings` volume stores plaintext credentials outside the mailbox backup; protect it with disk encryption. Removing credentials disables sending without falling back to Gateway. The alternative below uses a read-only file.
 
 Set `PM_OUTBOUND=smtp` and point `PM_SMTP_CONFIG` at an absolute, private JSON file outside `PM_DATA` using the schema above. For Docker, mount its dedicated directory via `PM_SMTP_DIR` and the optional Compose overlay. Use a verified provider host and app password, a per-mailbox sender allowlist, and mandatory `implicit` or `starttls` TLS. Clients authenticate to Postmaster, never to the upstream directly. Restart after rotation. Remove the overlay or unset the config path and select `gateway` to revert. No route fallback. Upstream acceptance is not delivery; the client must retry temporary errors, and a lost final response can cause duplicates. Later DSNs depend on the provider and inbound routing.

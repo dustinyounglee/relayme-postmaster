@@ -1,6 +1,7 @@
 """Loopback submission through Postmaster to a TLS-only test SMTP relay."""
 import base64
 import imaplib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -159,6 +160,36 @@ def serve():
         assert not list(data.glob('.submit-*'))
 
 
+def admin(path, method='GET', body=None, cookie=''):
+    c = http.client.HTTPSConnection('127.0.0.1', ports['ADMIN_ADDR'], context=client_tls, timeout=10)
+    try:
+        c.request(method, '/api/v2/'+path, json.dumps(body) if body else None,
+                  {'X-Postmaster':'1','Cookie':cookie, 'Content-Type':'application/json'})
+        res = c.getresponse()
+        raw = res.read()
+        assert SECRET.encode() not in raw and PASS.encode() not in raw and USER.encode() not in raw
+        if res.status == 204:
+            return res.getheader('Set-Cookie').split(';')[0]
+        assert res.status == 200, (path,res.status)
+        return json.loads(raw)
+    finally:
+        c.close()
+
+
+def probe(expected):
+    token_file = data/'admin.token'
+    body = dict(username='operator', password=admin_password)
+    if token_file.exists():
+        body['token'] = token_file.read_text().strip()
+    cookie = admin('setup' if 'token' in body else 'login','POST',body)
+    before = len(relay.accepted)
+    result = admin('overview/smtp-test','POST',cookie=cookie)
+    assert result['result'] == expected, result
+    assert admin('overview/smtp-test','POST',cookie=cookie)['result'] == 'busy'
+    assert len(relay.accepted) == before
+    return cookie
+
+
 def send(want, implicit=True, login=USER, sender=USER, raw=RAW, recipients=None):
     if implicit:
         c = smtplib.SMTP_SSL('127.0.0.1',ports['SMTPS'],context=client_tls,timeout=6)
@@ -196,6 +227,7 @@ with tempfile.TemporaryDirectory() as tmp, socketserver.ThreadingTCPServer(('127
     env.update({'PM_'+k:f'127.0.0.1:{v}' for k,v in ports.items()})
     for addr in (USER,OTHER):
         subprocess.run(['./bin/postmaster-v2','mailbox-set',addr],env=env,input=PASS+'\n',text=True,check=True)
+    admin_password = secrets.token_hex(16)
     relay.mode,relay.connections,relay.errors,relay.accepted = 'ok',0,[],[]
     threading.Thread(target=relay.serve_forever,daemon=True).start()
     with serve():
@@ -209,6 +241,7 @@ with tempfile.TemporaryDirectory() as tmp, socketserver.ThreadingTCPServer(('127
         settings['TLS'] = 'implicit' if relay.implicit else 'starttls'
         cfg.write_text(json.dumps(settings))
         with serve():
+            cookie = probe('ok')
             before = relay.connections
             send(530,login=None)
             send(553,sender=OTHER)
@@ -225,14 +258,23 @@ with tempfile.TemporaryDirectory() as tmp, socketserver.ThreadingTCPServer(('127
             send(550,recipients=[DEST,'blocked@example.test'])
             for relay.mode,code in [('451',451),('554',550),('auth',451),('drop',451),('timeout',451)]:
                 send(code)
+            overview = admin('overview',cookie=cookie)
+            assert overview['outbound'] == 'smtp'
+            entries = overview['submissions']
+            assert [e['code'] for e in entries[:8]] == [451,451,451,550,451,550,250,250], entries
+            assert all(e['trace'] for e in entries)
             if not relay.implicit:
                 relay.mode='downgrade'
                 send(451)
+        relay.mode='auth'
+        with serve():
+            probe('auth')
         relay.mode='ok'
         cfg.write_text(json.dumps(dict(settings,CA='')))
         with serve():
+            probe('tls')
             send(451)
     relay.shutdown()
     assert not relay.errors, relay.errors
     assert relay.accepted == [RAW]*4
-    print('PASS 465/587, implicit/STARTTLS, LOGIN/PLAIN, sender ACL, TLS, RCPT, synthetic DSN, errors and timeouts')
+    print('PASS SMTP admin probes, cooldown and redacted history; 465/587, implicit/STARTTLS, LOGIN/PLAIN, sender ACL, TLS, RCPT, synthetic DSN, errors and timeouts')

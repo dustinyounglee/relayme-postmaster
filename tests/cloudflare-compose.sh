@@ -40,3 +40,16 @@ with imaplib.IMAP4_SSL('127.0.0.1',int(os.environ['IMAP']),ssl_context=ssl.creat
  assert c.fetch('1','(BODY.PEEK[])')[1][0][1]==raw
  print('PASS Compose LMTP IMAPS exact MIME')
 PY
+# The admin container can read the sanitized snapshot without the ingress DB.
+for _ in {1..18}; do
+  if dc cp postmaster:/run/postmaster-status/ingress-status.json "$w/status.json" 2>/dev/null && grep -q '"state":"done"' "$w/status.json"; then break; fi
+  sleep 1
+done
+python3 - "$w/status.json" <<'PY'
+import json,sys
+text=open(sys.argv[1]).read()
+q=json.loads(text)
+assert q['mode']=='https' and q['pending']==q['quarantine']==0
+assert q['recent'][0]['state']=='done' and 'blind@example.test' not in text
+print('PASS Compose shared ingress status: one completed delivery')
+PY

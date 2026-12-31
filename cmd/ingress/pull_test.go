@@ -100,6 +100,9 @@ func TestPullRecovery(t *testing.T) {
 	if _, err := a.scan(t.Context(), r, ""); err == nil {
 		t.Fatal("offline")
 	}
+	if v := a.pullSummary(epoch); v.Failed != 1 {
+		t.Fatal(v)
+	}
 	for _, m := range []string{"forged", "cross", "corrupt", "redirect", "expired", "disk"} {
 		mode = m
 		if m == "expired" {
@@ -125,6 +128,12 @@ func TestPullRecovery(t *testing.T) {
 	}
 	if cursor, err = a.scan(t.Context(), r, cursor); err != nil || cursor != "" || deletes != 1 {
 		t.Fatal(cursor, err, deletes)
+	}
+	if v := a.pullSummary(epoch); v.Failed != 0 || v.Retained != 2 || v.At != epoch {
+		t.Fatal(v)
+	}
+	if v := a.pullSummary(epoch + 121); v.Incomplete != 1 {
+		t.Fatal(v)
 	}
 	dir := a.dir
 	a.Close()

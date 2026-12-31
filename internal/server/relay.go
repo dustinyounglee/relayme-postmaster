@@ -25,6 +25,7 @@ import (
 type SMTPRelay struct {
 	addr, username, password string
 	implicit                 bool
+	publicOnly               bool
 	tls                      *tls.Config
 	senders                  map[string]bool
 	timeout                  time.Duration
@@ -35,12 +36,12 @@ func LoadSMTPRelay(mode, path, data string) (*SMTPRelay, error) {
 	switch mode {
 	case "", "gateway":
 		if path != "" {
-			return nil, errors.New("PM_SMTP_CONFIG requires PM_OUTBOUND=smtp")
+			return nil, errors.New("PM_SMTP_CONFIG requires PM_OUTBOUND=smtp or managed")
 		}
 		return nil, nil
 	case "smtp":
 	default:
-		return nil, errors.New("PM_OUTBOUND must be gateway or smtp")
+		return nil, errors.New("PM_OUTBOUND must be gateway, smtp or managed")
 	}
 	if !filepath.IsAbs(path) {
 		return nil, errors.New("PM_SMTP_CONFIG must be an absolute path")
@@ -72,16 +73,26 @@ func LoadSMTPRelay(mode, path, data string) (*SMTPRelay, error) {
 	if !stat.Mode().IsRegular() || stat.Size() > 65536 || (runtime.GOOS != "windows" && stat.Mode().Perm()&0077 != 0) {
 		return nil, errors.New("SMTP config must be a private regular file (0600)")
 	}
-	var cfg struct {
-		Host, TLS, Username, Password, CA string
-		Port                              int
-		Senders                           []string
-		TimeoutSeconds                    int
-	}
+	var cfg relayConfig
 	dec := json.NewDecoder(f)
 	dec.DisallowUnknownFields()
 	invalid := errors.New("invalid SMTP relay configuration")
 	if dec.Decode(&cfg) != nil || dec.Decode(new(any)) != io.EOF || len(cfg.Senders) == 0 {
+		return nil, invalid
+	}
+	return newRelay(cfg)
+}
+
+type relayConfig struct {
+	Host, TLS, Username, Password, CA string
+	Port                              int
+	Senders                           []string
+	TimeoutSeconds                    int
+}
+
+func newRelay(cfg relayConfig) (*SMTPRelay, error) {
+	invalid := errors.New("invalid SMTP relay configuration")
+	if len(cfg.Senders) == 0 {
 		return nil, invalid
 	}
 	if cfg.Host == "" || strings.ContainsAny(cfg.Host, "/ \t\r\n") || cfg.Port < 1 || cfg.Port > 65535 {
@@ -161,11 +172,57 @@ func (r *SMTPRelay) submit(ctx context.Context, dir, from string, to []string, b
 	if n > maxSize {
 		return &submission.SMTPError{Code: 552, Enhanced: "5.3.4", Message: "Message too large"}
 	}
+	err = r.withClient(ctx, func(c *smtp.Client) error {
+		if limit, ok := c.MaxMessageSize(); ok && limit > 0 && n > int64(limit) {
+			return relayReply(&smtp.SMTPError{Code: 552})
+		}
+		if err := c.Mail(from, &smtp.MailOptions{Size: n}); err != nil {
+			return relayReply(err)
+		}
+		// All RCPTs must succeed before DATA; closing discards a partial envelope.
+		for _, addr := range to {
+			if err := c.Rcpt(addr, nil); err != nil {
+				return relayReply(err)
+			}
+		}
+		data, err := c.Data()
+		if err != nil {
+			return relayReply(err)
+		}
+		if _, err = io.CopyN(data, io.NewSectionReader(f, 0, n), n); err != nil {
+			return relayUnavailable
+		}
+		if err = data.Close(); err != nil {
+			return relayReply(err)
+		}
+		return nil
+	})
+	var local *submission.SMTPError
+	if err != nil && !errors.As(err, &local) {
+		return relayUnavailable
+	}
+	return err
+}
+
+// Both the admin probe and real submissions use the same mandatory TLS and
+// authentication flow. Never expose remote reply text in the management API.
+var (
+	errConnect   = errors.New("connect")
+	errHandshake = errors.New("tls")
+	errMechanism = errors.New("mechanism")
+	errLogin     = errors.New("auth")
+)
+
+func (r *SMTPRelay) withClient(ctx context.Context, use func(*smtp.Client) error) error {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
-	conn, err := (&net.Dialer{Timeout: 15 * time.Second}).DialContext(ctx, "tcp", r.addr)
+	dialer := net.Dialer{Timeout: 15 * time.Second}
+	if r.publicOnly {
+		dialer.ControlContext = publicSMTP
+	}
+	conn, err := dialer.DialContext(ctx, "tcp", r.addr)
 	if err != nil {
-		return relayUnavailable
+		return errConnect
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
@@ -174,14 +231,17 @@ func (r *SMTPRelay) submit(ctx context.Context, dir, from string, to []string, b
 	if r.implicit {
 		secure := tls.Client(conn, r.tls)
 		if secure.HandshakeContext(ctx) != nil {
-			return relayUnavailable
+			return errHandshake
 		}
 		c = smtp.NewClient(secure)
 	} else {
 		c, err = smtp.NewClientStartTLS(conn, r.tls)
 		if err != nil {
-			return relayUnavailable
+			return errHandshake
 		}
+	}
+	if err := c.Hello("localhost"); err != nil {
+		return errHandshake
 	}
 	var auth sasl.Client
 	switch {
@@ -190,32 +250,10 @@ func (r *SMTPRelay) submit(ctx context.Context, dir, from string, to []string, b
 	case c.SupportsAuth("LOGIN"):
 		auth = sasl.NewLoginClient(r.username, r.password)
 	default:
-		return relayUnavailable
+		return errMechanism
 	}
 	if c.Auth(auth) != nil {
-		return relayUnavailable
+		return errLogin
 	}
-	if limit, ok := c.MaxMessageSize(); ok && limit > 0 && n > int64(limit) {
-		return relayReply(&smtp.SMTPError{Code: 552})
-	}
-	if err = c.Mail(from, &smtp.MailOptions{Size: n}); err != nil {
-		return relayReply(err)
-	}
-	// All RCPTs must succeed before DATA; closing discards a partial envelope.
-	for _, addr := range to {
-		if err = c.Rcpt(addr, nil); err != nil {
-			return relayReply(err)
-		}
-	}
-	data, err := c.Data()
-	if err != nil {
-		return relayReply(err)
-	}
-	if _, err = io.CopyN(data, io.NewSectionReader(f, 0, n), n); err != nil {
-		return relayUnavailable
-	}
-	if err = data.Close(); err != nil {
-		return relayReply(err)
-	}
-	return nil
+	return use(c)
 }
