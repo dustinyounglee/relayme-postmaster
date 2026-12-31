@@ -28,6 +28,7 @@ type Server struct {
 	Tunnel                         bool
 	Mail                           Mailbox
 	Gateway                        *gateway.Client
+	Relay                          *SMTPRelay
 }
 
 func (s *Server) Run(ctx context.Context) error {

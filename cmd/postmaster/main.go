@@ -158,12 +158,18 @@ func run(args []string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	s.Relay, err = server.LoadSMTPRelay(os.Getenv("PM_OUTBOUND"), os.Getenv("PM_SMTP_CONFIG"), dir)
+	if err != nil {
+		return err
+	}
 	s.Gateway, err = gateway.Open(dir)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) || s.Tunnel {
 			return err
 		}
-		log.Print("no Gateway identity: SMTP submission will return 451")
+		if s.Relay == nil {
+			log.Print("no Gateway identity: SMTP submission will return 451")
+		}
 	}
 	e, err := engine.Open(ctx, dir, host, "", "")
 	if err != nil && (!errors.Is(err, engine.ErrEmpty) || s.AdminAddr == "") {

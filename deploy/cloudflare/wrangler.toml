@@ -1,0 +1,18 @@
+name = "postmaster-inbound-test"
+main = "worker.mjs"
+compatibility_date = "2026-01-01"
+workers_dev = false
+preview_urls = false
+
+[vars]
+DOMAIN = "example.test"
+RECIPIENTS = "blind@example.test"
+KEY_NAME = "first"
+ENDPOINT = "https://ingress.example.test/v1/inbound"
+
+[[r2_buckets]]
+binding = "SPOOL"
+bucket_name = "postmaster-inbound-test"
+
+[triggers]
+crons = ["* * * * *"]

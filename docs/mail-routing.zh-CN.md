@@ -1,5 +1,7 @@
 # 邮箱服务器没有 25 端口，怎么收发邮件？
 
+仅有出站 HTTPS 时可选 [R2 主动拉取](../deploy/cloudflare/PULL.md)。
+
 [项目首页](../README.zh-CN.md) · [English](mail-routing.md)
 
 先分清两个方向。**入站 TCP 25** 决定外部邮件服务器能否直接把信送到你的公网入口；**出站 TCP 25** 决定一台机器能否直接连接其他域的邮件服务器。两项限制可以单独存在。Postmaster 本身既不监听公网 SMTP 25，也不直投外部 MX，所以不必为每台存储邮件的机器申请开放 25。
@@ -36,14 +38,16 @@
 
 ## 没有任何可用的公网 25 入口
 
-**计划支持，尚未实现：** 由 Cloudflare Email Routing 等服务接收互联网邮件，再把原始邮件和信封地址交给自己的投递服务。例如：
+**本地预览，尚未通过公网验收：** 由 Cloudflare Email Routing 等服务接收互联网邮件，再把原始邮件和信封地址交给自己的投递服务。例如：
+
+[独立 HTTPS 接收器、配置与测试样本](ingress-v1.md)（英文，可本地联调）。
 
 ```text
 Cloudflare Email Routing → Email Worker → 经认证的 HTTPS 接口
-    → 持久化队列 → 私网 LMTP 或兼容 Gateway 隧道 → Postmaster
+    → 持久化队列 → 私网隐式 TLS LMTP → Postmaster
 ```
 
-Cloudflare 的 `email()` 事件可提供 `from`、`to` 和 `raw`。这里还缺少 Worker 与接收端适配器；现有管理 API 不是收信接口。普通 DNS 代理或网络隧道也不能单独代替收信服务。其他能提供原始 MIME 和信封地址的邮件服务可以沿用同一思路。
+Cloudflare 的 `email()` 事件可提供 `from`、`to` 和 `raw`。`cmd/ingress` 已实现接收端，[Worker 和隧道示例](../deploy/cloudflare/README.md)仍待真实测试域验收；现有管理 API 不是收信接口。普通 DNS 代理或网络隧道也不能单独代替收信服务。其他能提供原始 MIME 和信封地址的邮件服务可以沿用同一思路。
 
 适配时需要校验请求来源和收件域、防止请求重放、持久化成功后再确认接收，并验证上游失败重试、重复投递和大小限制。第三方会处理邮件内容，实际大小上限取整条链路中的最低值。切换前先核对原有 MX，避免影响现有邮箱。
 
@@ -51,13 +55,13 @@ Cloudflare 的 `email()` 事件可提供 `from`、`to` 和 `raw`。这里还缺�
 
 ## 只能出站访问 HTTPS，可以发信吗？
 
-已注册时，邮件客户端通过 465 或 587 将信提交到 Postmaster，Postmaster 通过 HTTPS 交给兼容 Gateway。最终外发由上游负责，本机无需出站 25。若上游也不能直投，则另需可用的外发中继。**收信成功不代表能发信。** 当前 Postmaster 不能直接填入任意第三方 SMTP 或邮件 API 凭据来替代 Gateway；未注册时提交返回 `451`。
+已注册时，邮件客户端通过 465 或 587 将信提交到 Postmaster，Postmaster 通过 HTTPS 交给兼容 Gateway。最终外发由上游负责，本机无需出站 25。若上游也不能直投，则另需可用的外发中继。**收信成功不代表能发信。** 也可[自选 SMTP 中继](smtp-relay.md)，无需 Gateway 注册，但必须允许到上游 SMTP 端口的出站连接，仅有 HTTPS 不够。两条路径均未配置时返回 `451`。
 
 ## 开发路线：同一套域名规则，两种部署方式
 
 以下为计划，不是当前可用的配置。`direct` 和 `tunnel` 决定邮件**怎样到达邮箱**，SMTP 和 Cloudflare 决定邮件**从哪里进入**。不新增 `PM_MODE=cloudflare`，也不要求每个域名单独部署一台 Gateway。
 
-1. **开源独立收件。** 提供 Email Worker、带鉴权的接收适配器和部署示例。Worker 将原始 MIME 和信封地址交给可达的 HTTPS 接口，持久化后通过私网 LMTP 投递。只有内网设备时，需另设受保护的 HTTPS 入口或隧道；只暴露接收接口，不公开管理页面。此路径不要求 RelayMe 注册。
+1. **开源独立收件。** 在真实测试域验证 Email Worker、带鉴权的接收适配器和部署示例。Worker 将原始 MIME 和信封地址交给可达的 HTTPS 接口，持久化后通过私网 LMTP 投递。只有内网设备时，需另设受保护的 HTTPS 入口或隧道；只暴露接收接口，不公开管理页面。此路径不要求 RelayMe 注册。
 2. **开源独立发件。** 允许管理员显式选择自己的 SMTP 中继。按已认证邮箱限制发件人，验证上游 TLS，失败时不偷偷切换到托管服务。验收时用未注册的全新实例完成外部来信、附件读取和回信。
 3. **托管 Gateway 多入口。** 例如 `example.com` 的 MX 指向传统 SMTP 入口，`example.org` 的 MX 指向 Cloudflare，由 Worker 提交给 Gateway。两者复用收件人校验、持久队列、按域名路由和离线补投。切换入口不需要搬迁邮箱。其他邮件服务商的适配放在这两条路径验证之后。
 

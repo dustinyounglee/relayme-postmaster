@@ -4,7 +4,7 @@
 
 **RelayMe Postmaster 是一款能部署在内网的开源邮箱服务器。** 团队可以把邮件保存在自己的 NAS 或服务器上，用熟悉的 IMAP 客户端读信。即使有多个域名、多个办公地点，也可以共用一个公网 25 端口收信。
 
-> **V2 开发预览版，请先用测试数据试用。** 无需注册 RelayMe 就能在本地管理邮箱、接收可信中继投递的邮件。**发信目前仍需兼容的 Gateway**，本仓库不包含 Gateway 服务端。
+> **V2 开发预览版，请先用测试数据试用。** 无需注册 RelayMe 就能在本地管理邮箱、接收可信中继投递的邮件。可通过[自选 SMTP 中继](docs/smtp-relay.md)或兼容 Gateway 发信，本仓库不包含 Gateway 服务端。
 
 ## 为什么把公网收信和邮箱存储分开？
 
@@ -44,19 +44,21 @@ docker compose exec -T postmaster /postmaster-v2 setup-code
 2. 输入一次性初始化码，创建管理员和测试邮箱，分别设置不同的密码。后续启动要保持 `PM_VOLUME` 一致，可以把它写入本机 `.env`。
 3. 在宿主机上用 IMAP 客户端连接 `localhost:993`，启用 TLS，使用完整邮箱地址和邮箱密码登录。核对证书后再信任它。此时应该能看到一个空收件箱。
 
-想在**不接入 Gateway** 的情况下看到邮件投递和读取过程？运行[本地收发测试](docs/operations.zh-CN.md#无需-gateway-的本地验证)。测试使用独立的临时邮箱，不会往刚创建的邮箱里投信。通过 SMTP 给自己发信仍需要 Gateway，未注册时会返回 `451`。
+想在**不接入 Gateway** 的情况下看到邮件投递和读取过程？运行[本地收发测试](docs/operations.zh-CN.md#无需-gateway-的本地验证)。测试使用独立的临时邮箱，不会往刚创建的邮箱里投信。未注册且未配置 SMTP 中继时，提交返回 `451`。
 
 ## 怎样接入互联网邮件？
 
 **收信：** 可以使用兼容的 Gateway，也可以自建可信中继，通过私网以隐式 TLS 方式投递 LMTP。不要把 MX 直接指向 Postmaster，也不要把公网 25 端口映射到 LMTP。管理页面和 LMTP 都不应暴露到公网。
 
-**发信：** 客户端通过 465（TLS）或 587（STARTTLS）认证提交，Postmaster 再通过 HTTPS 交给已授权的 Gateway，不直接连接收件方的 MX 服务器。配置收件域名不会自动取得发件权限。
+**发信：** 客户端通过 465（TLS）或 587（STARTTLS）认证提交，Postmaster 再交给已选择的 SMTP 中继，或通过 HTTPS 交给已授权的 Gateway，不直接连接收件方的 MX 服务器。配置收件域名不会自动取得发件权限。
 
 **隐私：** 邮件保存在本地，但途经的中继仍会处理邮件内容。隧道模式还会向 Gateway 上报有效收件地址的哈希摘要，这些摘要并非匿名数据。
 
 ## 接下来的计划
 
-下一步是让用户不注册 RelayMe 也能收到外部邮件并直接回信。收信计划提供开源的 Cloudflare Email Routing Worker 和接收适配器，发信计划支持自选 SMTP 中继。托管 Gateway 也计划允许不同域名分别从传统 SMTP 或 Cloudflare 收信，沿用现有路由。**这些功能尚未上线。**
+下一步是让用户不注册 RelayMe 也能收到外部邮件并直接回信。[独立 HTTPS 接收适配器](docs/ingress-v1.md) 已可与签名发送端本地联调。[Cloudflare Worker 与隧道示例](deploy/cloudflare/README.md)已完成本地模拟联调，自选 SMTP 发信中继已通过回环测试。托管 Gateway 也计划允许不同域名分别从传统 SMTP 或 Cloudflare 收信，沿用现有路由。**Cloudflare 完整收信链路尚未上线。**
+
+[R2 主动拉取预览](deploy/cloudflare/PULL.md)：本地进程通过出站 HTTPS 从私有桶收信，不需要公网入口或 Tunnel。
 
 [选择接入方式与查看路线图](docs/mail-routing.zh-CN.md) · [配置团队权限](docs/operations.zh-CN.md#企业员工与共享收件箱) · [备份与恢复](docs/operations.zh-CN.md#停服备份与恢复)
 

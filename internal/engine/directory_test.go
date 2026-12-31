@@ -77,3 +77,58 @@ func TestUpgradeOrganization(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAliasReservationAndAuditRollback(t *testing.T) {
+	dir := t.TempDir()
+	db, _, err := openDirectory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const first = "first@example.test"
+	const second = "second@example.test"
+	const alias = "team@example.test"
+	if _, err = db.Exec(`INSERT INTO mailboxes(address,enabled,quota_bytes) VALUES(?,1,0),(?,1,0)`, first, second); err != nil {
+		t.Fatal(err)
+	}
+	e := Engine{db: db, users: map[string]bool{first: true, second: true}, changed: make(chan struct{}, 1)}
+	if err = e.loadAliases(); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.SetAlias(first, alias, true); err != nil || e.Recipient(alias) != first || e.Has(alias) {
+		t.Fatal(err)
+	}
+	if got := e.Addresses(); len(got) != 1 || got[0] != alias {
+		t.Fatal(got)
+	}
+	if _, err = db.Exec(`CREATE TRIGGER reject_audit BEFORE INSERT ON mailbox_audit BEGIN SELECT RAISE(ABORT,'test'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.SetAlias(first, alias, false); err == nil || e.Recipient(alias) != first {
+		t.Fatal("audit failure must roll back")
+	}
+	if _, err = db.Exec(`DROP TRIGGER reject_audit`); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.SetAlias(first, alias, false); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	db, _, err = openDirectory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	e.db = db
+	if err = e.loadAliases(); err != nil || e.Recipient(alias) != "" {
+		t.Fatal(err)
+	}
+	if err = e.SetAlias(second, alias, true); !errors.Is(err, ErrConflict) {
+		t.Fatal("retired alias reassigned", err)
+	}
+	if _, err = e.Create(alias, "fixture-secret", 0); !errors.Is(err, ErrConflict) {
+		t.Fatal("retired alias reused", err)
+	}
+	if err = e.SetAlias(first, alias, true); err != nil {
+		t.Fatal(err)
+	}
+}

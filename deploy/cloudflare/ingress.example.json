@@ -1,0 +1,14 @@
+{
+  "Listen": ":9443",
+  "Cert": "/config/https-chain.pem",
+  "KeyFile": "/config/https-key.pem",
+  "Data": "/data",
+  "Routes": [{
+    "Domain": "example.test",
+    "Target": "172.30.247.2:10024",
+    "ServerName": "mail.example.test",
+    "CA": "/config/lmtp-ca.pem",
+    "Recipients": ["blind@example.test"],
+    "Keys": [{"Name": "first", "SecretHex": "REPLACE_WITH_64_RANDOM_HEX_DIGITS"}]
+  }]
+}

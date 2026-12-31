@@ -39,3 +39,11 @@ __pycache__/
 /backups/
 administrator.json
 .new-admin-*
+
+.wrangler/
+.dev.vars*
+/.tunnel/
+ingress.json
+node_modules/
+
+relay.json

@@ -30,7 +30,7 @@ unset pw
 bin/postmaster-v2 serve
 ```
 
-默认 `direct` 仅在进程所在网络命名空间监听 `127.0.0.1:10024` 接收隐式 TLS LMTP。没有 Gateway 身份时仍能本地收件和登录，外发返回 451，绝不直接向互联网 MX 投递。IMAP 和 SMTP 登录名均为完整邮箱地址。465 使用隐式 TLS；587 强制 STARTTLS。SMTP 信封发件人和唯一的 From 头都须匹配认证账号，暂不支持代发。已发送副本由客户端通过 IMAP 保存。
+默认 `direct` 仅在进程所在网络命名空间监听 `127.0.0.1:10024` 接收隐式 TLS LMTP。没有 Gateway 身份时仍能本地收件和登录，未选用[自定义 SMTP 中继](smtp-relay.md)时外发返回 451，绝不直接向互联网 MX 投递。IMAP 和 SMTP 登录名均为完整邮箱地址。465 使用隐式 TLS；587 强制 STARTTLS。SMTP 信封发件人和唯一的 From 头都须匹配认证账号，暂不支持代发。已发送副本由客户端通过 IMAP 保存。
 
 ## 空卷首次启动及管理员登录
 
@@ -80,9 +80,16 @@ docker compose up -d
 | 方法与路径 | 请求示例 | 成功 |
 |---|---|---|
 | GET `/api/v2/mailboxes` | 无 | 200，邮箱列表 |
+| GET `/api/v2/mailboxes/details` | — | 200, 用量和别名 |
+| GET `/api/v2/mailboxes/audit` | — | 200, 最近 100 条邮箱操作 |
+| PUT `/api/v2/mailboxes/{address}/alias` | `{"alias":"team@example.com","active":true}` | 204 |
 | POST `/api/v2/mailboxes` | `{"address":"sales@example.com","password":"<新密码>","quota_bytes":1073741824}` | 201 |
 | PATCH `/api/v2/mailboxes/{address}` | `{"enabled":false}` 或 `{"quota_bytes":0}` | 200 |
 | PUT `/api/v2/mailboxes/{address}/password` | `{"password":"<新密码>"}` | 204 |
+
+用量取自 Mox 的邮件配额计数，不是磁盘实际占用；无法读取时为 `null`，页面显示“未知”。别名仅支持同域收件，不能登录、发件或指向其他别名。`active:false` 移除后保留地址，只能为原邮箱恢复。主邮箱停用时别名同步拒收。同一 LMTP 事务同时指定主地址和别名只存一份。Gateway 快照包含启用的别名；独立接收器和 Worker 的静态白名单需手动同步。
+
+系统管理员可查看最近 100 条邮箱记录，含创建、调整容量、启停、密码重置和别名操作，不存密码或邮件内容。`password_pending` 表示重置结果未确认，需核查。不是组织操作或登录审计。升级会将 SQLite 结构迁移到 v3；先停服备份整卷，旧程序回退时恢复升级前备份，不要直接打开新库。
 
 配额为邮箱总量，0 表示不限，降低上限不会删除旧邮件。新域名仍需在云端单独配置接收路由和发件授权。停用会拒绝新登录、新收件和后续 SMTP 提交，不清除邮件。停用和改密会按邮箱撤销 IMAP、SMTPS 和 STARTTLS 会话；已完成的投递或已由远端接受的提交不能撤回。没有永久删除操作。SQLite 与 Mox 是不同存储，启动时按 SQLite 重建动态配置，备份时必须停服且保留整个数据目录。
 
@@ -131,7 +138,7 @@ docker build --platform linux/$arch -t relayme-postmaster-v2:dev .
 docker save -o bin/relayme-$arch.tar relayme-postmaster-v2:dev
 ```
 
-将归档和 `compose.yaml` 交付给对应架构的测试机。客户机 `docker load -i relayme-amd64.tar` 后跳过 `docker compose build`，使用 `docker compose up -d --no-build --pull never`。离线只指不需现场下载构建依赖；注册、隧道和外发仍需要访问 Gateway。
+将归档和 `compose.yaml` 交付给对应架构的测试机。客户机 `docker load -i relayme-amd64.tar` 后跳过 `docker compose build`，使用 `docker compose up -d --no-build --pull never`。离线只指不需现场下载构建依赖；注册、Gateway 隧道及托管外发仍需要访问 Gateway；独立外发需能连接所选中继。
 
 ## 可靠投递与会话
 

@@ -53,6 +53,7 @@ type Engine struct {
 	db       *sql.DB
 	list     []Mailbox
 	users    map[string]bool
+	aliases  map[string]aliasRecord
 	changed  chan struct{}
 	stop     func()
 }
@@ -122,6 +123,9 @@ func Open(ctx context.Context, dir, hostname, address, password string) (*Engine
 	for _, m := range list {
 		e.users[m.Address] = m.Enabled
 	}
+	if err = e.loadAliases(); err != nil {
+		return nil, err
+	}
 	mox.ConfigStaticPath = filepath.Join(dir, "mox.conf")
 	mox.ConfigDynamicPath = filepath.Join(dir, "domains.conf")
 	static := fmt.Sprintf("DataDir: mail\nUser: 1000\nLogLevel: info\nHostname: %s\nListeners:\n\tlocal:\n\t\tIPs:\n\t\t\t- 127.0.0.1\n\t\tIMAP:\n\t\t\tEnabled: true\nPostmaster:\n\tAccount: %s\n\tMailbox: postmaster\n", hostname, account(initial[0].Address))
@@ -178,11 +182,19 @@ func (e *Engine) Changes() <-chan struct{} { return e.changed }
 
 func (e *Engine) Addresses() []string {
 	var addresses []string
-	for _, m := range e.List() {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	for _, m := range e.list {
 		if m.Enabled {
 			addresses = append(addresses, m.Address)
 		}
 	}
+	for alias, v := range e.aliases {
+		if v.active && e.users[v.target] {
+			addresses = append(addresses, alias)
+		}
+	}
+	slices.Sort(addresses)
 	return addresses
 }
 
@@ -234,11 +246,7 @@ func (e *Engine) Password(addr, password string) error {
 	if !validPassword(password) {
 		return ErrInvalid
 	}
-	if err := e.setPassword(addr, password); err != nil {
-		return err
-	}
-	e.sessions.revoke(account(addr))
-	return nil
+	return e.resetPassword(addr, password)
 }
 
 func (e *Engine) publish(list []Mailbox) error {
@@ -254,6 +262,9 @@ func (e *Engine) Create(addr, password string, quota int64) (Mailbox, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if _, ok := e.users[addr]; ok {
+		return Mailbox{}, ErrConflict
+	}
+	if _, ok := e.aliases[addr]; ok {
 		return Mailbox{}, ErrConflict
 	}
 	m := Mailbox{Address: addr, QuotaBytes: quota}
@@ -335,10 +346,11 @@ func (e *Engine) save(next []Mailbox, m Mailbox, creating bool) (err error) {
 func (e *Engine) Deliver(addr string, f *os.File, size int64, task string) error {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	if !e.users[strings.ToLower(addr)] {
+	addr = e.recipient(addr)
+	if addr == "" {
 		return errors.New("unknown mailbox")
 	}
-	a, err := store.OpenAccount(e.log, account(strings.ToLower(addr)), true)
+	a, err := store.OpenAccount(e.log, account(addr), true)
 	if err != nil {
 		return err
 	}

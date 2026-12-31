@@ -28,6 +28,9 @@ type Directory interface {
 	ChangeOrganization(int64, engine.OrgChange) error
 	Inbox(context.Context, int64, string, int64) ([]engine.Letter, io.ReadCloser, error)
 	List() []engine.Mailbox
+	MailboxDetails(context.Context) ([]engine.MailboxInfo, error)
+	SetAlias(string, string, bool) error
+	MailboxAudit(context.Context) ([]engine.AuditEntry, error)
 	Create(string, string, int64) (engine.Mailbox, error)
 	Update(string, *bool, *int64) (engine.Mailbox, error)
 	Password(string, string) error
@@ -63,6 +66,28 @@ func Handler(dir string, d func() Directory, setup func(string, string) error, r
 	mux := http.NewServeMux()
 	const base = "/api/v2/mailboxes"
 	mux.HandleFunc("GET "+base, func(w http.ResponseWriter, r *http.Request) { respond(w, 200, d().List(), nil) })
+	mux.HandleFunc("GET "+base+"/details", func(w http.ResponseWriter, r *http.Request) {
+		list, err := d().MailboxDetails(r.Context())
+		respond(w, 200, list, err)
+	})
+	mux.HandleFunc("GET "+base+"/audit", func(w http.ResponseWriter, r *http.Request) {
+		list, err := d().MailboxAudit(r.Context())
+		respond(w, 200, list, err)
+	})
+	mux.HandleFunc("PUT "+base+"/{address}/alias", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Alias  string `json:"alias"`
+			Active *bool  `json:"active"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		if in.Active == nil {
+			respond(w, 0, nil, engine.ErrInvalid)
+			return
+		}
+		respond(w, 204, nil, d().SetAlias(r.PathValue("address"), in.Alias, *in.Active))
+	})
 	mux.HandleFunc("POST "+base, func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Address  string `json:"address"`

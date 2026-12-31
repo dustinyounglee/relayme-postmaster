@@ -1,0 +1,15 @@
+tunnel: REPLACE_WITH_TUNNEL_UUID
+credentials-file: /etc/cloudflared/credentials.json
+ingress:
+  - hostname: ingress.example.test
+    path: ^/v1/inbound$
+    service: https://ingress:9443
+    originRequest:
+      originServerName: ingress.example.test
+      caPool: /etc/cloudflared/ingress-ca.pem
+      access:
+        required: true
+        teamName: REPLACE_WITH_TEAM_NAME
+        audTag:
+          - REPLACE_WITH_APPLICATION_AUD
+  - service: http_status:404

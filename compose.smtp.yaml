@@ -1,0 +1,8 @@
+# Optional overlay. Mount a private directory outside the Postmaster volume.
+services:
+  postmaster:
+    environment:
+      PM_OUTBOUND: smtp
+      PM_SMTP_CONFIG: /run/postmaster-smtp/relay.json
+    volumes:
+      - ${PM_SMTP_DIR:?set PM_SMTP_DIR}:/run/postmaster-smtp:ro

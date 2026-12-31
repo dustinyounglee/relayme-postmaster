@@ -30,7 +30,7 @@ unset pw
 bin/postmaster-v2 serve
 ```
 
-The default direct LMTP listener is `127.0.0.1:10024` with implicit TLS. Use the full mailbox address for IMAP and SMTP. Both the envelope sender and the single `From` header must match the authenticated mailbox. Clients save their own Sent copies via IMAP.
+The default direct LMTP listener is `127.0.0.1:10024` with implicit TLS. Use the full mailbox address for IMAP and SMTP. Both the envelope sender and the single `From` header must match the authenticated mailbox. Clients save their own Sent copies via IMAP. See [custom outbound SMTP](smtp-relay.md) for independent sending.
 
 ## First boot and administrator recovery
 
@@ -82,9 +82,16 @@ System administrator only:
 | Method and path | Example body | Success |
 | --- | --- | --- |
 | GET `/api/v2/mailboxes` | — | 200, mailbox list |
+| GET `/api/v2/mailboxes/details` | — | 200, usage and aliases |
+| GET `/api/v2/mailboxes/audit` | — | 200, latest 100 mailbox events |
+| PUT `/api/v2/mailboxes/{address}/alias` | `{"alias":"team@example.com","active":true}` | 204 |
 | POST `/api/v2/mailboxes` | `{"address":"sales@example.com","password":"<new password>","quota_bytes":1073741824}` | 201 |
 | PATCH `/api/v2/mailboxes/{address}` | `{"enabled":false}` or `{"quota_bytes":0}` | 200 |
 | PUT `/api/v2/mailboxes/{address}/password` | `{"password":"<new password>"}` | 204 |
+
+Usage is Mox quota accounting, not filesystem usage. A missing measurement is `null`. Same-domain aliases receive only, cannot log in or send, and follow the primary mailbox's enabled state. Set `active:false` to remove an alias; only its original mailbox can reclaim it. One LMTP transaction targeting both names stores one copy. Active aliases appear in Gateway snapshots; update static ingress and Worker allowlists separately.
+
+The root-only log shows the latest 100 mailbox creation, quota, status, password reset and alias events, never passwords or message bodies. Verify pending password resets manually. Organization and login events are outside this log. Back up the stopped volume before the schema v3 migration. Restore that backup to roll back; older binaries cannot open v3.
 
 Zero quota means unlimited. Lowering the quota or disabling a mailbox does not delete mail. Disabling blocks new logins, delivery and submission. Disabling or changing the password closes that mailbox’s IMAP and SMTP sessions, but cannot recall accepted mail. There is no permanent mailbox deletion endpoint.
 
@@ -130,7 +137,7 @@ docker build --platform linux/$arch -t relayme-postmaster-v2:dev .
 docker save -o bin/relayme-$arch.tar relayme-postmaster-v2:dev
 ```
 
-Transfer the image archive and `compose.yaml`. On the target, run `docker load -i relayme-amd64.tar` (adjust the filename for arm64), then `docker compose up -d --no-build --pull never` with the intended volume. Registration, tunneling and outbound submission still require connectivity to the Gateway.
+Transfer the image archive and `compose.yaml`. On the target, run `docker load -i relayme-amd64.tar` (adjust the filename for arm64), then `docker compose up -d --no-build --pull never` with the intended volume. Registration, Gateway tunneling and Gateway submission need Gateway connectivity. Independent SMTP needs access to its configured relay.
 
 ## Offline backup and restore
 

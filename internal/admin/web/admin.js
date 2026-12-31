@@ -4,6 +4,7 @@ const mib = 1048576;
 let items = [], action, target, setup = false, first = false, generation = 0;
 function showLogin(state = {}) {
   el('org').after(el('orgError')); el('org').replaceChildren(); el('org').hidden = true; el('orgError').textContent = '';
+  el('history').replaceChildren(); el('audit').open = false;
   generation++; items = []; target = null;
   el('editor').close(); el('edit').reset(); el('login').reset(); el('rows').replaceChildren();
   el('summary').textContent = el('notice').textContent = el('target').textContent = '';
@@ -38,19 +39,46 @@ async function api(method, path, body) {
   return result;
 }
 const request = (method, path='', body) => api(method, 'mailboxes'+path, body);
+function bytes(n) {
+  if (n == null) return '未知';
+  if (n < 1024) return `${n} B`;
+  if (n < mib) return `${(n / 1024).toFixed(1)} KiB`;
+  return `${(n / mib).toFixed(2)} MiB`;
+}
+function renderHistory(entries) {
+  const actions = {create:'新建邮箱',quota:'调整容量',enable:'启用',disable:'停用',alias_add:'添加别名',alias_remove:'移除别名',password:'重置密码',password_failed:'改密失败',password_pending:'改密结果待核实'};
+  const rows = el('history'); rows.replaceChildren();
+  for (const entry of entries) {
+    const row = rows.insertRow();
+    const detail = ['create','quota'].includes(entry.Action) ? (Number(entry.Detail) ? bytes(Number(entry.Detail)) : '不限') : entry.Detail;
+    for (const value of [new Date(entry.At * 1000).toLocaleString(),entry.Address,actions[entry.Action] || entry.Action,detail || '—']) row.insertCell().textContent = value;
+  }
+  if (!entries.length) { const cell = rows.insertRow().insertCell(); cell.colSpan = 4; cell.textContent = '还没有操作记录'; }
+}
 function render() {
   const enabled = items.filter(m => m.enabled).length;
   el('summary').textContent = `共 ${items.length} 个邮箱 · ${enabled} 个启用 · ${items.length - enabled} 个停用`;
   const rows = el('rows'); rows.replaceChildren();
   for (const m of items) {
-    if (!m.address.includes(el('search').value.trim().toLowerCase())) continue;
+    if (![m.address,...(m.aliases || [])].some(v => v.includes(el('search').value.trim().toLowerCase()))) continue;
     if (el('filter').value && String(m.enabled) !== el('filter').value) continue;
-    const row = rows.insertRow(); row.insertCell().textContent = m.address;
+    const row = rows.insertRow(), address = row.insertCell(); address.textContent = m.address;
+    for (const alias of m.aliases || []) {
+      const line = document.createElement('div'), remove = document.createElement('button');
+      line.className = 'alias'; remove.textContent = '移除'; remove.setAttribute('aria-label', '移除别名 '+alias);
+      remove.onclick = () => edit('移除别名',m,alias); line.append(alias,remove); address.append(line);
+    }
     const badge = document.createElement('span'); badge.className = m.enabled ? 'badge' : 'badge off';
     badge.textContent = m.enabled ? '已启用' : '已停用'; row.insertCell().append(badge);
-    row.insertCell().textContent = m.quota_bytes ? `${m.quota_bytes / mib} MiB` : '不限';
+    const usage = row.insertCell();
+    usage.textContent = `${bytes(m.used_bytes)} / ${m.quota_bytes ? bytes(m.quota_bytes) : '不限'}`;
+    if (m.quota_bytes && m.used_bytes != null) {
+      const bar = document.createElement('progress'); bar.max = m.quota_bytes; bar.value = m.used_bytes;
+      bar.setAttribute('aria-label',m.address+' 容量使用率'); usage.append(bar);
+      if (m.used_bytes >= m.quota_bytes) usage.className = 'danger';
+    }
     const cell = row.insertCell();
-    for (const kind of ['调整容量','重置密码',m.enabled ? '停用' : '启用']) {
+    for (const kind of ['添加别名','调整容量','重置密码',m.enabled ? '停用' : '启用']) {
       const button = document.createElement('button'); button.textContent = kind;
       if (kind === '停用') button.className = 'danger';
       button.onclick = () => edit(kind, m); cell.append(button);
@@ -60,19 +88,23 @@ function render() {
 }
 async function refresh() {
   const org = await api('GET','org');
-  if (org.Role === 'root') { items = await request('GET'); render(); }
+  if (org.Role === 'root') {
+    const [details,history] = await Promise.all([request('GET','/details'), request('GET','/audit')]);
+    items = details; render(); renderHistory(history);
+  }
   el('directory').hidden = org.Role !== 'root';
   el('login').hidden = true; el('logout').hidden = false;
   renderOrg(org);
 }
-function edit(kind, m) {
+function edit(kind, m, alias = '') {
   action = kind; target = m; el('edit').reset(); el('error').textContent = '';
   el('title').textContent = kind; el('target').textContent = m?.address || '';
-  for (const [name,show] of Object.entries({address: !m, password: !m || kind === '重置密码', quota: !m || kind === '调整容量'})) {
+  for (const [name,show] of Object.entries({alias: kind === '添加别名', address: !m, password: !m || kind === '重置密码', quota: !m || kind === '调整容量'})) {
     el(name+'Field').hidden = !show; el(name).required = show;
   }
+  el('alias').value = alias;
   el('quota').value = (m?.quota_bytes || 0) / mib;
-  el('warning').textContent = kind === '停用' ? '将拒绝新登录和新邮件投递，保留原邮件。将断开此账号的 IMAP 和 SMTP 连接。' : kind === '重置密码' ? '改密将断开此账号的 IMAP 和 SMTP 连接，请使用新密码重新登录。' : '';
+  el('warning').textContent = kind === '添加别名' ? '别名仅用于收信，不能登录或发信。请同步更新上游收件白名单。' : kind === '移除别名' ? `停止接收 ${alias} 的新邮件，已有邮件不受影响。该地址只可恢复给原邮箱。` : kind === '停用' ? '将拒绝新登录和新邮件投递，保留原邮件。将断开此账号的 IMAP 和 SMTP 连接。' : kind === '重置密码' ? '改密将断开此账号的 IMAP 和 SMTP 连接，请使用新密码重新登录。' : '';
   el('editor').showModal();
 }
 el('login').onsubmit = async event => {
@@ -98,6 +130,7 @@ el('edit').onsubmit = async event => {
   el('save').disabled = el('cancel').disabled = true;
   try {
     if (!target) await request('POST','',{address:el('address').value.trim(), password, quota_bytes});
+    else if (action === '添加别名' || action === '移除别名') await request('PUT',path+'/alias',{alias:el('alias').value.trim(),active:action === '添加别名'});
     else if (action === '重置密码') await request('PUT',path+'/password',{password});
     else await request('PATCH',path,action === '调整容量' ? {quota_bytes} : {enabled:!target.enabled});
     el('editor').close(); el('notice').textContent = action+'成功';
